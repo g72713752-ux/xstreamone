@@ -1,0 +1,865 @@
+import { test, before, after, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
+import { createApp } from '../server/app.mjs';
+import { srtToVtt } from '../server/catalog.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(__dirname, '..');
+const PUBLIC_DIR = join(ROOT, 'public');
+
+/* --------------------------------------------------------------------------
+   Local mock "Internet Archive" upstream
+   -------------------------------------------------------------------------- */
+
+const VIDEO = Buffer.alloc(300_000);
+for (let i = 0; i < VIDEO.length; i++) VIDEO[i] = i % 251;
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(600, 7)]);
+const SRT = [
+  '1',
+  '00:00:01,95 --> 00:00:04,20',
+  'Hello there.',
+  '',
+  '2',
+  '00:00:05,000 --> 00:00:07,500',
+  'General Kenobi.',
+  '',
+  '3',
+  '00:01:02,345 --> 00:01:05,6',
+  'Multi-line',
+  'cue text.',
+  '',
+].join('\r\n');
+
+const upstreamState = { range: null, hits: { video: 0, subtitle: 0, poster: 0, fail: 0 } };
+
+function startMockUpstream() {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const path = url.pathname;
+
+    if (path === '/bad-poster') {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('nope');
+      return;
+    }
+    if (path === '/poster.jpg') {
+      upstreamState.hits.poster++;
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': JPEG.length });
+      res.end(JPEG);
+      return;
+    }
+    if (path === '/subtitle.srt') {
+      upstreamState.hits.subtitle++;
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(SRT);
+      return;
+    }
+    if (path === '/subtitle-fail.srt') {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('boom');
+      return;
+    }
+    if (path === '/fail.mp4') {
+      upstreamState.hits.fail++;
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('upstream exploded');
+      return;
+    }
+    if (path === '/redir.mp4') {
+      res.writeHead(302, { Location: '/video.mp4' });
+      res.end();
+      return;
+    }
+    if (path === '/video.mp4') {
+      upstreamState.hits.video++;
+      upstreamState.range = req.headers.range || null;
+      const range = req.headers.range;
+      if (!range) {
+        res.writeHead(200, {
+          'Content-Type': 'video/mp4',
+          'Content-Length': VIDEO.length,
+          'Accept-Ranges': 'bytes',
+        });
+        res.end(req.method === 'HEAD' ? undefined : VIDEO);
+        return;
+      }
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (!m || (m[1] === '' && m[2] === '')) {
+        res.writeHead(416, { 'Content-Range': `bytes */${VIDEO.length}` });
+        res.end();
+        return;
+      }
+      let start;
+      let end;
+      if (m[1] === '') {
+        const suffix = Number(m[2]);
+        start = Math.max(0, VIDEO.length - suffix);
+        end = VIDEO.length - 1;
+      } else {
+        start = Number(m[1]);
+        end = m[2] === '' ? VIDEO.length - 1 : Math.min(VIDEO.length - 1, Number(m[2]));
+      }
+      if (!Number.isFinite(start) || start > end || start >= VIDEO.length) {
+        res.writeHead(416, { 'Content-Range': `bytes */${VIDEO.length}` });
+        res.end();
+        return;
+      }
+      const chunk = VIDEO.subarray(start, end + 1);
+      res.writeHead(206, {
+        'Content-Type': 'video/mp4',
+        'Content-Length': chunk.length,
+        'Content-Range': `bytes ${start}-${end}/${VIDEO.length}`,
+        'Accept-Ranges': 'bytes',
+      });
+      res.end(req.method === 'HEAD' ? undefined : chunk);
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('not found');
+  });
+  return new Promise((resolvePromise) => {
+    server.listen(0, '127.0.0.1', () => resolvePromise(server));
+  });
+}
+
+function buildCatalog(upstreamBase) {
+  const poster = `${upstreamBase}/poster.jpg`;
+  return {
+    meta: { name: 'Reelhaven Test Fixture', builtAt: '2026-01-01T00:00:00.000Z', count: 7 },
+    movies: [
+      {
+        id: 'Alpha_Adventure.1940',
+        title: 'Alpha Adventure',
+        year: 1940,
+        genres: ['Adventure', 'Comedy'],
+        synopsis: 'A daring reporter chases a runaway train across three states.',
+        director: 'Jane Doe',
+        runtime: 5400,
+        rating: 4.6,
+        downloads: 5000,
+        poster,
+        sources: [
+          { label: '480p', height: 480, width: 640, size: 300000, url: `${upstreamBase}/video.mp4`, fileName: 'alpha.mp4' },
+          { label: '240p', height: 240, width: 320, size: 120000, url: `${upstreamBase}/redir.mp4`, fileName: 'alpha-low.mp4' },
+        ],
+        subtitles: [{ fileName: 'alpha.srt', language: 'English', format: 'srt', url: `${upstreamBase}/subtitle.srt` }],
+        license: { name: 'Public Domain', url: 'https://creativecommons.org/publicdomain/mark/1.0/' },
+        sourceUrl: 'https://archive.org/details/alpha',
+        added: '2026-01-02T03:04:05.000Z',
+      },
+      {
+        id: 'beta-noir',
+        title: 'Beta Noir',
+        year: 1952,
+        genres: ['Film Noir', 'Crime'],
+        synopsis: 'A detective and a double cross in the rain.',
+        director: 'John Roe',
+        runtime: 4200,
+        rating: 4.1,
+        downloads: 9000,
+        poster: `${upstreamBase}/bad-poster`,
+        sources: [{ label: '720p', height: 720, width: 1280, size: 300000, url: `${upstreamBase}/video.mp4`, fileName: 'beta.mp4' }],
+        subtitles: [],
+        license: { name: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' },
+        sourceUrl: 'https://archive.org/details/beta',
+        added: '2025-11-20T00:00:00.000Z',
+      },
+      {
+        id: 'Gamma_Short',
+        title: 'Gamma Short',
+        year: 1952,
+        genres: ['Film Noir', 'Drama'],
+        synopsis: 'A short noir about a missing key.',
+        director: 'Jane Doe',
+        runtime: 600,
+        rating: 3.5,
+        downloads: 100,
+        poster,
+        sources: [{ label: '480p', height: 480, width: 640, size: 300000, url: `${upstreamBase}/video.mp4`, fileName: 'gamma.mp4' }],
+        subtitles: [],
+        license: { name: 'Public Domain', url: 'https://creativecommons.org/publicdomain/mark/1.0/' },
+        sourceUrl: 'https://archive.org/details/gamma',
+        added: '2025-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'Delta Cartoon',
+        title: 'Delta Cartoon',
+        year: 2008,
+        genres: ['Animation'],
+        synopsis: 'A cartoon about a clever fox.',
+        director: 'Sam Lee',
+        runtime: 300,
+        rating: 4.8,
+        downloads: 2000,
+        poster,
+        sources: [{ label: '1080p', height: 1080, width: 1920, size: 300000, url: `${upstreamBase}/video.mp4`, fileName: 'delta.mp4' }],
+        subtitles: [],
+        license: { name: 'CC BY-SA 4.0', url: 'https://creativecommons.org/licenses/by-sa/4.0/' },
+        sourceUrl: 'https://archive.org/details/delta',
+        added: '2025-10-05T00:00:00.000Z',
+      },
+      {
+        id: 'Epsilon Silent',
+        title: 'Epsilon Silent',
+        year: 1920,
+        genres: ['Silent Film', 'Comedy'],
+        synopsis: 'A silent comedy about a runaway pram.',
+        director: 'Ada Poe',
+        runtime: 4800,
+        rating: 4.2,
+        downloads: 300,
+        poster,
+        sources: [{ label: '360p', height: 360, width: 640, size: 300000, url: `${upstreamBase}/video.mp4`, fileName: 'epsilon.mp4' }],
+        subtitles: [],
+        license: { name: 'Public Domain', url: 'https://creativecommons.org/publicdomain/mark/1.0/' },
+        sourceUrl: 'https://archive.org/details/epsilon',
+        added: '2025-09-01T00:00:00.000Z',
+      },
+      {
+        id: 'zeta-broken',
+        title: 'Zeta Broken',
+        year: 1930,
+        genres: ['Western'],
+        synopsis: 'A western whose first source is offline.',
+        director: 'Tex Ranger',
+        runtime: 5000,
+        rating: 3.0,
+        downloads: 50,
+        poster,
+        sources: [
+          { label: '480p', height: 480, width: 640, size: 300000, url: `${upstreamBase}/fail.mp4`, fileName: 'zeta.mp4' },
+          { label: '240p', height: 240, width: 320, size: 300000, url: `${upstreamBase}/video.mp4`, fileName: 'zeta-low.mp4' },
+        ],
+        subtitles: [],
+        license: { name: 'Public Domain', url: 'https://creativecommons.org/publicdomain/mark/1.0/' },
+        sourceUrl: 'https://archive.org/details/zeta',
+        added: '2025-08-01T00:00:00.000Z',
+      },
+      {
+        id: 'eta-no-source',
+        title: 'Eta No Source',
+        year: 1960,
+        genres: ['Drama'],
+        synopsis: 'Should be dropped because it has no stream sources.',
+        director: 'Nobody',
+        runtime: 4000,
+        rating: 4.0,
+        downloads: 10,
+        poster,
+        sources: [],
+        subtitles: [],
+        license: { name: 'Public Domain', url: '' },
+        sourceUrl: '',
+        added: '2025-01-01T00:00:00.000Z',
+      },
+    ],
+  };
+}
+
+/* --------------------------------------------------------------------------
+   Test harness
+   -------------------------------------------------------------------------- */
+
+let upstream;
+let server;
+let base;
+let tempDir;
+let appCatalog;
+
+before(async () => {
+  upstream = await startMockUpstream();
+  const upstreamBase = `http://127.0.0.1:${upstream.address().port}`;
+  tempDir = await mkdtemp(join(tmpdir(), 'reelhaven-test-'));
+  const catalogPath = join(tempDir, 'catalog.json');
+  await writeFile(catalogPath, JSON.stringify(buildCatalog(upstreamBase)));
+  const created = createApp({ catalogPath, publicDir: PUBLIC_DIR });
+  appCatalog = created.catalog;
+  server = created.server;
+  await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  await new Promise((resolvePromise) => server.close(resolvePromise));
+  await new Promise((resolvePromise) => upstream.close(resolvePromise));
+  await rm(tempDir, { recursive: true, force: true });
+});
+
+async function getJson(path, init) {
+  const res = await fetch(`${base}${path}`, init);
+  const body = await res.json();
+  return { res, body };
+}
+
+/* --------------------------------------------------------------------------
+   srtToVtt unit tests
+   -------------------------------------------------------------------------- */
+
+describe('srtToVtt', () => {
+  test('converts commas to dots and pads short fractions', () => {
+    const out = srtToVtt(SRT);
+    assert.match(out, /^WEBVTT\n\n/);
+    assert.match(out, /00:00:01\.950 --> 00:00:04\.200/);
+    assert.match(out, /00:00:05\.000 --> 00:00:07\.500/);
+    assert.match(out, /00:01:02\.345 --> 00:01:05\.600/);
+    assert.ok(!out.includes(','), 'no commas left in timestamps');
+    assert.match(out, /Hello there\./);
+    assert.match(out, /Multi-line\ncue text\./);
+  });
+
+  test('handles timestamps without hours', () => {
+    const out = srtToVtt('1\n00:01,500 --> 00:04,25\nShort form\n');
+    assert.match(out, /00:00:01\.500 --> 00:00:04\.250/);
+  });
+
+  test('strips BOM and normalises CRLF, passes through existing VTT', () => {
+    const srt = '\uFEFF1\r\n00:00:00,000 --> 00:00:01,000\r\nHi\r\n';
+    assert.match(srtToVtt(srt), /^WEBVTT\n\n1\n00:00:00\.000 --> 00:00:01\.000\nHi/);
+    const vtt = 'WEBVTT\n\n00:00.000 --> 00:01.000\nAlready VTT\n';
+    assert.equal(srtToVtt(vtt), vtt.trimStart());
+  });
+});
+
+/* --------------------------------------------------------------------------
+   Catalogue API
+   -------------------------------------------------------------------------- */
+
+describe('catalogue API', () => {
+  test('GET /api/v1/health reports service state and movie count', async () => {
+    const { res, body } = await getJson('/api/v1/health');
+    assert.equal(res.status, 200);
+    assert.equal(body.ok, true);
+    assert.equal(body.name, 'Reelhaven API');
+    assert.equal(body.movies, 6, 'source-less movie is dropped from the catalogue');
+    assert.equal(typeof body.uptimeSec, 'number');
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  });
+
+  test('GET /api/v1/movies returns popular page with summary shape', async () => {
+    const { res, body } = await getJson('/api/v1/movies');
+    assert.equal(res.status, 200);
+    assert.equal(body.page, 1);
+    assert.equal(body.limit, 24);
+    assert.equal(body.total, 6);
+    assert.equal(body.totalPages, 1);
+    assert.equal(body.hasMore, false);
+    assert.equal(body.sort, 'popular');
+    assert.deepEqual(body.items.map((m) => m.id), ['beta-noir', 'Alpha_Adventure.1940', 'Delta Cartoon', 'Epsilon Silent', 'Gamma_Short', 'zeta-broken']);
+    const first = body.items[0];
+    assert.equal(first.poster, '/api/v1/movies/beta-noir/poster');
+    assert.equal(first.sourceCount, 1);
+    assert.equal(first.hasSubtitles, false);
+    assert.equal(first.license, 'CC BY 4.0');
+    assert.equal(first.sources, undefined, 'summaries never include raw archive URLs');
+    assert.equal(first.synopsis, undefined);
+  });
+
+  test('pagination and limit clamping', async () => {
+    const p1 = await getJson('/api/v1/movies?limit=2&page=1');
+    assert.equal(p1.body.items.length, 2);
+    assert.equal(p1.body.totalPages, 3);
+    assert.equal(p1.body.hasMore, true);
+    assert.deepEqual(p1.body.items.map((m) => m.id), ['beta-noir', 'Alpha_Adventure.1940']);
+
+    const p3 = await getJson('/api/v1/movies?limit=2&page=3');
+    assert.equal(p3.body.items.length, 2);
+    assert.equal(p3.body.hasMore, false);
+    assert.deepEqual(p3.body.items.map((m) => m.id), ['Gamma_Short', 'zeta-broken']);
+
+    const clamp = await getJson('/api/v1/movies?limit=9999');
+    assert.equal(clamp.body.limit, 60);
+    const floor = await getJson('/api/v1/movies?limit=0&page=-4');
+    assert.equal(floor.body.limit, 1);
+    assert.equal(floor.body.page, 1);
+  });
+
+  test('genre filter is case-insensitive and combines with sort', async () => {
+    const { body } = await getJson('/api/v1/movies?genre=film%20noir&sort=rating');
+    assert.equal(body.total, 2);
+    assert.deepEqual(body.items.map((m) => m.id), ['beta-noir', 'Gamma_Short']);
+    assert.equal(body.applied.genre, 'Film Noir');
+  });
+
+  test('decade, year, minRating and maxRuntime filters', async () => {
+    const fifties = await getJson('/api/v1/movies?decade=1950s&sort=title');
+    assert.deepEqual(fifties.body.items.map((m) => m.id), ['beta-noir', 'Gamma_Short']);
+
+    const y1952 = await getJson('/api/v1/movies?year=1952&sort=rating');
+    assert.equal(y1952.body.total, 2);
+
+    const rated = await getJson('/api/v1/movies?minRating=4.2&sort=rating');
+    assert.deepEqual(rated.body.items.map((m) => m.id), ['Delta Cartoon', 'Alpha_Adventure.1940', 'Epsilon Silent']);
+
+    const short = await getJson('/api/v1/movies?maxRuntime=600&sort=runtime');
+    assert.deepEqual(short.body.items.map((m) => m.id), ['Delta Cartoon', 'Gamma_Short']);
+
+    const none = await getJson('/api/v1/movies?genre=Documentary');
+    assert.equal(none.body.total, 0);
+    assert.deepEqual(none.body.items, []);
+  });
+
+  test('text search covers title, director, genre and synopsis with relevance sort', async () => {
+    const byDirector = await getJson('/api/v1/movies?q=jane%20doe');
+    assert.equal(byDirector.body.sort, 'relevance');
+    assert.deepEqual(new Set(byDirector.body.items.map((m) => m.id)), new Set(['Alpha_Adventure.1940', 'Gamma_Short']));
+
+    const bySynopsis = await getJson('/api/v1/movies?q=runaway');
+    assert.deepEqual(new Set(bySynopsis.body.items.map((m) => m.id)), new Set(['Alpha_Adventure.1940', 'Epsilon Silent']));
+
+    const byTitle = await getJson('/api/v1/movies?q=beta');
+    assert.equal(byTitle.body.items[0].id, 'beta-noir');
+
+    const byGenre = await getJson('/api/v1/movies?q=western');
+    assert.deepEqual(byGenre.body.items.map((m) => m.id), ['zeta-broken']);
+
+    const nothing = await getJson('/api/v1/movies?q=zzzznotfound');
+    assert.equal(nothing.body.total, 0);
+  });
+
+  test('sort variants behave as documented', async () => {
+    const newest = await getJson('/api/v1/movies?sort=newest');
+    assert.deepEqual(newest.body.items.map((m) => m.year), [2008, 1952, 1952, 1940, 1930, 1920]);
+    const oldest = await getJson('/api/v1/movies?sort=oldest');
+    assert.deepEqual(oldest.body.items.map((m) => m.year), [1920, 1930, 1940, 1952, 1952, 2008]);
+    const title = await getJson('/api/v1/movies?sort=title');
+    assert.deepEqual(title.body.items.map((m) => m.title), ['Alpha Adventure', 'Beta Noir', 'Delta Cartoon', 'Epsilon Silent', 'Gamma Short', 'Zeta Broken']);
+    const runtime = await getJson('/api/v1/movies?sort=runtime');
+    assert.deepEqual(runtime.body.items.map((m) => m.runtime), [300, 600, 4200, 4800, 5000, 5400]);
+    const rating = await getJson('/api/v1/movies?sort=rating');
+    assert.deepEqual(rating.body.items.map((m) => m.id), ['Delta Cartoon', 'Alpha_Adventure.1940', 'Epsilon Silent', 'beta-noir', 'Gamma_Short', 'zeta-broken']);
+    const random = await getJson('/api/v1/movies?sort=random&limit=3');
+    assert.equal(random.body.items.length, 3);
+    assert.equal(random.body.sort, 'random');
+  });
+
+  test('GET /api/v1/search validates q and returns results', async () => {
+    const missing = await getJson('/api/v1/search');
+    assert.equal(missing.res.status, 400);
+    assert.equal(missing.body.code, 'MISSING_QUERY');
+
+    const ok = await getJson('/api/v1/search?q=noir&limit=1');
+    assert.equal(ok.res.status, 200);
+    assert.equal(ok.body.query, 'noir');
+    assert.equal(ok.body.items.length, 1);
+    assert.ok(ok.body.total >= 2);
+  });
+
+  test('GET /api/v1/movies/:id returns detail with stream and subtitle URLs', async () => {
+    const { res, body } = await getJson('/api/v1/movies/Alpha_Adventure.1940');
+    assert.equal(res.status, 200);
+    assert.equal(body.title, 'Alpha Adventure');
+    assert.equal(body.synopsis, 'A daring reporter chases a runaway train across three states.');
+    assert.equal(body.director, 'Jane Doe');
+    assert.deepEqual(body.license, { name: 'Public Domain', url: 'https://creativecommons.org/publicdomain/mark/1.0/' });
+    assert.equal(body.sources.length, 2);
+    assert.equal(body.sources[0].streamUrl, '/api/v1/movies/Alpha_Adventure.1940/stream?source=0');
+    assert.equal(body.sources[0].url, undefined, 'raw archive URL is not exposed');
+    assert.deepEqual(body.subtitles, [{ language: 'English', format: 'vtt', url: '/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt' }]);
+    assert.ok(body.related.length > 0);
+    assert.ok(body.related.every((r) => r.id !== body.id));
+    assert.equal(body.related[0].id, 'Epsilon Silent', 'shared Comedy genre ranks first');
+
+    const encoded = await getJson(`/api/v1/movies/${encodeURIComponent('Delta Cartoon')}`);
+    assert.equal(encoded.body.title, 'Delta Cartoon');
+
+    const missing = await getJson('/api/v1/movies/does-not-exist');
+    assert.equal(missing.res.status, 404);
+    assert.equal(missing.body.code, 'MOVIE_NOT_FOUND');
+
+    const dropped = await getJson('/api/v1/movies/eta-no-source');
+    assert.equal(dropped.res.status, 404);
+  });
+
+  test('GET /api/v1/movies/:id/related respects limit and 404s', async () => {
+    const { res, body } = await getJson('/api/v1/movies/beta-noir/related?limit=2');
+    assert.equal(res.status, 200);
+    assert.equal(body.id, 'beta-noir');
+    assert.equal(body.related.length, 2);
+    assert.deepEqual(body.items, body.related);
+    assert.equal(body.related[0].id, 'Gamma_Short', 'noir + era match ranks first');
+    const missing = await getJson('/api/v1/movies/unknown/related');
+    assert.equal(missing.res.status, 404);
+  });
+
+  test('genres, years, collections, home, random and stats', async () => {
+    const genres = await getJson('/api/v1/genres');
+    assert.equal(genres.res.status, 200);
+    assert.deepEqual(genres.body.genres, [
+      { name: 'Comedy', count: 2 },
+      { name: 'Film Noir', count: 2 },
+      { name: 'Adventure', count: 1 },
+      { name: 'Animation', count: 1 },
+      { name: 'Crime', count: 1 },
+      { name: 'Drama', count: 1 },
+      { name: 'Silent Film', count: 1 },
+      { name: 'Western', count: 1 },
+    ]);
+    assert.equal(genres.body.count, 8);
+
+    const years = await getJson('/api/v1/years');
+    assert.deepEqual(years.body.years.slice(0, 3), [{ year: 2008, count: 1 }, { year: 1952, count: 2 }, { year: 1940, count: 1 }]);
+    assert.equal(years.body.years.at(-1).year, 1920);
+
+    const collections = await getJson('/api/v1/collections');
+    assert.ok(collections.body.collections.length >= 3);
+    for (const c of collections.body.collections) {
+      assert.ok(c.slug && c.title && c.href);
+      assert.ok(c.items.length >= 3, `${c.slug} has at least 3 items`);
+    }
+  });
+
+  test('collections hides shelves with fewer than three films', async () => {
+    const { body } = await getJson('/api/v1/collections');
+    const slugs = body.collections.map((c) => c.slug);
+    assert.ok(!slugs.includes('film-noir'), 'film-noir has only 2 fixture titles');
+    assert.ok(slugs.includes('trending'));
+    assert.ok(body.collections.every((c) => c.items.length >= 3));
+  });
+
+  test('home feed bundles featured, collections, genres and stats', async () => {
+    const { res, body } = await getJson('/api/v1/home');
+    assert.equal(res.status, 200);
+    assert.equal(body.featured.length, 6);
+    assert.ok(body.featured[0].sources.length > 0);
+    assert.ok(Array.isArray(body.collections));
+    assert.ok(Array.isArray(body.genres), 'genres is always an array (fixture genres are too sparse for the home shelf)');
+    assert.equal(body.stats.genres, 8);
+    assert.equal(body.stats.movies, 6);
+    assert.equal(body.stats.sources, 8);
+    assert.equal(body.stats.subtitled, 1);
+    assert.equal(body.stats.yearsSpanned, '1920–2008');
+  });
+
+  test('random returns an existing random movie', async () => {
+    const { res, body } = await getJson('/api/v1/random');
+    assert.equal(res.status, 200);
+    assert.ok(appCatalog.byId.has(body.id));
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+  });
+
+  test('stats breaks down licenses', async () => {
+    const { res, body } = await getJson('/api/v1/stats');
+    assert.equal(res.status, 200);
+    assert.equal(body.movies, 6);
+    assert.deepEqual(body.licenses, { publicDomain: 4, creativeCommons: 2 });
+    assert.equal(body.source, 'Internet Archive');
+    assert.equal(body.totalRuntimeMinutes, Math.round((5400 + 4200 + 600 + 300 + 4800 + 5000) / 60));
+  });
+});
+
+/* --------------------------------------------------------------------------
+   Playback endpoints
+   -------------------------------------------------------------------------- */
+
+describe('playback endpoints', () => {
+  test('stream proxies full file and forwards Range requests', async () => {
+    upstreamState.range = null;
+    const full = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/stream?source=0`);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get('content-type'), 'video/mp4');
+    assert.equal(full.headers.get('accept-ranges'), 'bytes');
+    assert.equal(full.headers.get('access-control-allow-origin'), '*');
+    const fullBuf = Buffer.from(await full.arrayBuffer());
+    assert.equal(fullBuf.length, VIDEO.length);
+    assert.ok(fullBuf.equals(VIDEO));
+
+    const part = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/stream?source=0`, {
+      headers: { Range: 'bytes=1000-1999' },
+    });
+    assert.equal(part.status, 206);
+    assert.equal(upstreamState.range, 'bytes=1000-1999');
+    assert.equal(part.headers.get('content-range'), `bytes 1000-1999/${VIDEO.length}`);
+    assert.equal(part.headers.get('content-length'), '1000');
+    assert.equal(part.headers.get('accept-ranges'), 'bytes');
+    const partBuf = Buffer.from(await part.arrayBuffer());
+    assert.ok(partBuf.equals(VIDEO.subarray(1000, 2000)));
+  });
+
+  test('stream follows upstream redirects and supports suffix ranges and HEAD', async () => {
+    const viaRedirect = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/stream?source=1`, {
+      headers: { Range: 'bytes=299990-' },
+    });
+    assert.equal(viaRedirect.status, 206);
+    const tail = Buffer.from(await viaRedirect.arrayBuffer());
+    assert.equal(tail.length, 10);
+    assert.ok(tail.equals(VIDEO.subarray(299990)));
+
+    const suffix = await fetch(`${base}/api/v1/movies/beta-noir/stream`, {
+      headers: { Range: 'bytes=-100' },
+    });
+    assert.equal(suffix.status, 206);
+    assert.equal(suffix.headers.get('content-range'), `bytes ${VIDEO.length - 100}-${VIDEO.length - 1}/${VIDEO.length}`);
+    assert.equal(Buffer.from(await suffix.arrayBuffer()).length, 100);
+
+    const head = await fetch(`${base}/api/v1/movies/beta-noir/stream`, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-length'), String(VIDEO.length));
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+  });
+
+  test('stream returns clean errors for bad ids, sources and upstream failures', async () => {
+    const missing = await getJson('/api/v1/movies/nope/stream');
+    assert.equal(missing.res.status, 404);
+    assert.equal(missing.body.code, 'MOVIE_NOT_FOUND');
+
+    const badSource = await getJson('/api/v1/movies/beta-noir/stream?source=3');
+    assert.equal(badSource.res.status, 404);
+    assert.equal(badSource.body.code, 'SOURCE_NOT_FOUND');
+
+    const negative = await getJson('/api/v1/movies/beta-noir/stream?source=-1');
+    assert.equal(negative.res.status, 404);
+
+    const broken = await getJson('/api/v1/movies/zeta-broken/stream?source=0');
+    assert.equal(broken.res.status, 502);
+    assert.equal(broken.body.code, 'UPSTREAM_UNAVAILABLE');
+    assert.ok(upstreamState.hits.fail >= 1);
+
+    const fallback = await fetch(`${base}/api/v1/movies/zeta-broken/stream?source=1`, { headers: { Range: 'bytes=0-9' } });
+    assert.equal(fallback.status, 206);
+    assert.equal(Buffer.from(await fallback.arrayBuffer()).length, 10);
+  });
+
+  test('poster returns upstream image, falls back to generated SVG art, and 404s', async () => {
+    const img = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/poster`);
+    assert.equal(img.status, 200);
+    assert.equal(img.headers.get('content-type'), 'image/jpeg');
+    assert.ok(Buffer.from(await img.arrayBuffer()).equals(JPEG));
+
+    const fallback = await fetch(`${base}/api/v1/movies/beta-noir/poster`);
+    assert.equal(fallback.status, 200);
+    assert.match(fallback.headers.get('content-type'), /^image\/svg\+xml/);
+    const svg = await fallback.text();
+    assert.match(svg, /^<svg /);
+    assert.match(svg, /REELHAVEN/);
+    assert.match(svg, /Beta Noir/);
+    assert.match(svg, /1952/);
+
+    // Cached fallback is served again without hitting the broken upstream URL.
+    const again = await fetch(`${base}/api/v1/movies/beta-noir/poster`);
+    assert.equal(again.status, 200);
+    assert.match(await again.text(), /Beta Noir/);
+
+    const missing = await getJson('/api/v1/movies/nope/poster');
+    assert.equal(missing.res.status, 404);
+  });
+
+  test('subtitles convert SRT to WebVTT and are cached', async () => {
+    const before = upstreamState.hits.subtitle;
+    const res = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'text/vtt; charset=utf-8');
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    const vtt = await res.text();
+    assert.match(vtt, /^WEBVTT\n\n/);
+    assert.match(vtt, /00:00:01\.950 --> 00:00:04\.200/);
+    assert.match(vtt, /00:01:02\.345 --> 00:01:05\.600/);
+    assert.equal(upstreamState.hits.subtitle, before + 1);
+
+    const cached = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt`);
+    assert.equal(cached.status, 200);
+    assert.equal(await cached.text(), vtt);
+    assert.equal(upstreamState.hits.subtitle, before + 1, 'second request served from cache');
+
+    const missing = await getJson('/api/v1/movies/Alpha_Adventure.1940/subtitles/5.vtt');
+    assert.equal(missing.res.status, 404);
+    assert.equal(missing.body.code, 'SUBTITLE_NOT_FOUND');
+
+    const noSubs = await getJson('/api/v1/movies/beta-noir/subtitles/0.vtt');
+    assert.equal(noSubs.res.status, 404);
+
+    const unknownMovie = await getJson('/api/v1/movies/nope/subtitles/0.vtt');
+    assert.equal(unknownMovie.res.status, 404);
+    assert.equal(unknownMovie.body.code, 'MOVIE_NOT_FOUND');
+  });
+
+  test('subtitle upstream failure returns 502', async () => {
+    // Build a tiny throwaway app whose only movie has a failing subtitle URL.
+    const badCatalogPath = join(tempDir, 'bad-sub.json');
+    const baseCatalog = buildCatalog(`http://127.0.0.1:${upstream.address().port}`);
+    const movie = baseCatalog.movies[0];
+    movie.subtitles = [{ fileName: 'x.srt', language: 'English', format: 'srt', url: `http://127.0.0.1:${upstream.address().port}/subtitle-fail.srt` }];
+    baseCatalog.movies = [movie];
+    await writeFile(badCatalogPath, JSON.stringify(baseCatalog));
+    const throwaway = createApp({ catalogPath: badCatalogPath, publicDir: PUBLIC_DIR });
+    await new Promise((resolvePromise) => throwaway.server.listen(0, '127.0.0.1', resolvePromise));
+    try {
+      const res = await fetch(`http://127.0.0.1:${throwaway.server.address().port}/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt`);
+      const body = await res.json();
+      assert.equal(res.status, 502);
+      assert.equal(body.code, 'UPSTREAM_UNAVAILABLE');
+    } finally {
+      await new Promise((resolvePromise) => throwaway.server.close(resolvePromise));
+    }
+  });
+});
+
+/* --------------------------------------------------------------------------
+   API surface, docs and errors
+   -------------------------------------------------------------------------- */
+
+describe('API surface', () => {
+  test('GET /api lists the service entry points', async () => {
+    const { res, body } = await getJson('/api');
+    assert.equal(res.status, 200);
+    assert.equal(body.name, 'Reelhaven API');
+    assert.equal(body.docs, '/docs');
+    assert.match(body.openapi, /\/api\/v1\/openapi\.json$/);
+    assert.ok(body.endpoints.includes('/api/v1/movies'));
+  });
+
+  test('GET /api/v1/openapi.json returns an OpenAPI 3.1 document', async () => {
+    const { res, body } = await getJson('/api/v1/openapi.json');
+    assert.equal(res.status, 200);
+    assert.equal(body.openapi, '3.1.0');
+    assert.equal(body.info.title, 'Reelhaven API');
+    assert.ok(body.paths['/movies']);
+    assert.ok(body.paths['/movies/{id}/stream']);
+    assert.ok(body.paths['/movies/{id}/subtitles/{index}.vtt']);
+    assert.ok(body.paths['/search']);
+    assert.ok(body.servers[0].url.endsWith('/api/v1'));
+    assert.deepEqual(Object.keys(body.paths).length, 15);
+  });
+
+  test('unknown API routes return JSON 404, bad methods return 405, OPTIONS returns CORS preflight', async () => {
+    const unknown = await getJson('/api/v1/nope');
+    assert.equal(unknown.res.status, 404);
+    assert.equal(unknown.body.code, 'NOT_FOUND');
+
+    const post = await fetch(`${base}/api/v1/movies`, { method: 'POST' });
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.equal((await post.json()).code, 'METHOD_NOT_ALLOWED');
+
+    const options = await fetch(`${base}/api/v1/movies`, { method: 'OPTIONS' });
+    assert.equal(options.status, 204);
+    assert.equal(options.headers.get('access-control-allow-origin'), '*');
+    assert.match(options.headers.get('access-control-allow-methods'), /GET/);
+    assert.match(options.headers.get('access-control-allow-headers'), /Range/);
+  });
+
+  test('malformed percent-encoding in an id returns a clean 400', async () => {
+    const res = await fetch(`${base}/api/v1/movies/%E0%A4%A`);
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).code, 'BAD_REQUEST');
+  });
+
+  test('JSON responses are gzip-compressed when accepted', async () => {
+    const res = await new Promise((resolvePromise, reject) => {
+      import('node:http').then(({ get }) => {
+        const req = get(`${base}/api/v1/home`, { headers: { 'Accept-Encoding': 'gzip' } }, (r) => {
+          const chunks = [];
+          r.on('data', (c) => chunks.push(c));
+          r.on('end', () => resolvePromise({ headers: r.headers, body: Buffer.concat(chunks) }));
+        });
+        req.on('error', reject);
+      });
+    });
+    assert.equal(res.headers['content-encoding'], 'gzip');
+    assert.equal(res.headers.vary, 'Accept-Encoding');
+    const decoded = JSON.parse(gunzipSync(res.body).toString('utf8'));
+    assert.ok(Array.isArray(decoded.featured));
+  });
+});
+
+/* --------------------------------------------------------------------------
+   Static site & SPA fallback
+   -------------------------------------------------------------------------- */
+
+function rawRequest(path, extra = {}) {
+  return new Promise((resolvePromise, reject) => {
+    import('node:http').then(({ request }) => {
+      const u = new URL(base);
+      const req = request(
+        { hostname: u.hostname, port: u.port, path, method: extra.method || 'GET', headers: extra.headers || {} },
+        (r) => {
+          const chunks = [];
+          r.on('data', (c) => chunks.push(c));
+          r.on('end', () => resolvePromise({ status: r.statusCode, headers: r.headers, body: Buffer.concat(chunks) }));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+  });
+}
+
+describe('web app & static files', () => {
+  test('serves index.html with security headers', async () => {
+    const res = await fetch(`${base}/`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /^text\/html/);
+    assert.match(res.headers.get('content-security-policy'), /default-src 'self'/);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+    const html = await res.text();
+    assert.match(html, /<title>Reelhaven/);
+    assert.match(html, /id="app"/);
+    assert.match(html, /src="\/app\.js"/);
+    assert.ok(!/https?:\/\/(?!archive\.org)/.test(html.replace(/xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')), 'no unexpected third-party origins in the shell');
+  });
+
+  test('serves JS modules, CSS and fonts with correct MIME types', async () => {
+    const checks = [
+      ['/styles.css', /^text\/css/],
+      ['/app.js', /^text\/javascript/],
+      ['/core.js', /^text\/javascript/],
+      ['/player.js', /^text\/javascript/],
+      ['/favicon.svg', /^image\/svg\+xml/],
+      ['/fonts/Anton-400.woff2', /^font\/woff2/],
+      ['/fonts/Inter-var.woff2', /^font\/woff2/],
+    ];
+    for (const [path, type] of checks) {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.status, 200, path);
+      assert.match(res.headers.get('content-type'), type, path);
+      assert.ok((await res.arrayBuffer()).byteLength > 100, `${path} is not empty`);
+    }
+  });
+
+  test('SPA routes fall back to index.html while missing assets 404', async () => {
+    for (const path of ['/movies', '/movies?genre=Film%20Noir', '/movie/his_girl_friday', '/watch/his_girl_friday', '/watchlist', '/docs', '/movie/unknown-id']) {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.status, 200, path);
+      assert.match(res.headers.get('content-type'), /^text\/html/, path);
+      assert.match(await res.text(), /id="app"/, path);
+    }
+    const missingAsset = await fetch(`${base}/nope.js`);
+    assert.equal(missingAsset.status, 404);
+    const missingCss = await fetch(`${base}/styles/nope.css`);
+    assert.equal(missingCss.status, 404);
+  });
+
+  test('blocks path traversal outside the public directory', async () => {
+    for (const path of ['/..%2f..%2fpackage.json', '/%2e%2e/%2e%2e/package.json', '/..%2fserver%2fapp.mjs']) {
+      const res = await rawRequest(path);
+      assert.ok([403, 404].includes(res.status), `${path} → ${res.status}`);
+      assert.ok(!res.body.toString('utf8').includes('"reelhaven"'), 'package.json is not leaked');
+      assert.ok(!res.body.toString('utf8').includes('createApp'), 'server source is not leaked');
+    }
+  });
+
+  test('HTML and JS are gzip-compressed in transit', async () => {
+    const res = await rawRequest('/', { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['content-encoding'], 'gzip');
+    const html = gunzipSync(res.body).toString('utf8');
+    assert.match(html, /Reelhaven/);
+
+    const js = await rawRequest('/app.js', { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(js.headers['content-encoding'], 'gzip');
+    assert.match(gunzipSync(js.body).toString('utf8'), /renderHome/);
+  });
+
+  test('HEAD requests return headers without a body', async () => {
+    const res = await fetch(`${base}/`, { method: 'HEAD' });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /^text\/html/);
+    assert.equal((await res.arrayBuffer()).byteLength, 0);
+  });
+});

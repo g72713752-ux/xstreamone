@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Syntax check
+        run: |
+          for f in server/*.mjs scripts/*.mjs test/*.mjs; do node --check "$f"; done
+
+      - name: Run test suite (zero dependencies)
+        run: npm test
+
+      - name: Smoke-test the server entry point
+        run: |
+          PORT=4399 node server/index.mjs > /tmp/reelhaven.log 2>&1 &
+          SERVER_PID=$!
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS http://127.0.0.1:4399/api/v1/health > /tmp/health.json; then break; fi
+            sleep 0.5
+          done
+          cat /tmp/health.json
+          grep -q '"movies":240' /tmp/health.json
+          curl -fsS -o /dev/null http://127.0.0.1:4399/
+          curl -fsS -o /dev/null http://127.0.0.1:4399/docs
+          kill "$SERVER_PID"
