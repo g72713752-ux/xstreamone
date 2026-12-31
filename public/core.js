@@ -1,19 +1,19 @@
-// Shared helpers for the Reelhaven front-end (no dependencies).
+// Shared helpers for the Kuvio front-end (no dependencies).
 
 export const API = '/api/v1';
 
 export const K = {
-  watchlist: 'reelhaven:watchlist:v1',
-  progress: 'reelhaven:progress:v1',
-  prefs: 'reelhaven:prefs:v1',
+  watchlist: 'kuvio:watchlist:v1',
+  progress: 'kuvio:progress:v1',
+  prefs: 'kuvio:prefs:v1',
 };
 
-// Keys used before the Reelhaven rebrand. Data is migrated transparently on
-// first read so existing watchlists, progress and preferences are preserved.
+// Keys used before this rebrand. Data from every earlier brand is migrated
+// transparently so existing watchlists, progress and preferences survive.
 const LEGACY_KEYS = {
-  [K.watchlist]: 'bestone:watchlist:v1',
-  [K.progress]: 'bestone:progress:v1',
-  [K.prefs]: 'bestone:prefs:v1',
+  [K.watchlist]: ['reelhaven:watchlist:v1', 'bestone:watchlist:v1'],
+  [K.progress]: ['reelhaven:progress:v1', 'bestone:progress:v1'],
+  [K.prefs]: ['reelhaven:prefs:v1', 'bestone:prefs:v1'],
 };
 
 /* ---------- text & formatting ---------- */
@@ -81,16 +81,21 @@ export function fmtDate(value) {
 
 /* ---------- localStorage (all best-effort) ---------- */
 
-// Move any data stored under the pre-rebrand keys to the Reelhaven keys.
-// Called once at boot; safe to call repeatedly.
+// Move any data stored under pre-rebrand keys to the Kuvio keys, preferring
+// the most recent previous brand. Called once at boot; safe to call repeatedly.
 export function migrateLegacyStorage() {
-  for (const [key, legacyKey] of Object.entries(LEGACY_KEYS)) {
+  for (const [key, legacyKeys] of Object.entries(LEGACY_KEYS)) {
     try {
       if (localStorage.getItem(key) == null) {
-        const legacy = localStorage.getItem(legacyKey);
-        if (legacy != null) localStorage.setItem(key, legacy);
+        for (const legacyKey of legacyKeys) {
+          const legacy = localStorage.getItem(legacyKey);
+          if (legacy != null) {
+            localStorage.setItem(key, legacy);
+            break;
+          }
+        }
       }
-      localStorage.removeItem(legacyKey);
+      for (const legacyKey of legacyKeys) localStorage.removeItem(legacyKey);
     } catch {
       // Storage may be unavailable; nothing to migrate.
     }
@@ -100,13 +105,16 @@ export function migrateLegacyStorage() {
 export function readJSON(key, fallback) {
   try {
     let raw = localStorage.getItem(key);
-    const legacyKey = LEGACY_KEYS[key];
-    if (raw == null && legacyKey) {
-      const legacy = localStorage.getItem(legacyKey);
-      if (legacy != null) {
-        localStorage.setItem(key, legacy);
-        localStorage.removeItem(legacyKey);
-        raw = legacy;
+    const legacyKeys = LEGACY_KEYS[key] || [];
+    if (raw == null) {
+      for (const legacyKey of legacyKeys) {
+        const legacy = localStorage.getItem(legacyKey);
+        if (legacy != null) {
+          localStorage.setItem(key, legacy);
+          localStorage.removeItem(legacyKey);
+          raw = legacy;
+          break;
+        }
       }
     }
     if (!raw) return fallback;

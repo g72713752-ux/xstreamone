@@ -1,10 +1,10 @@
-# Reelhaven
+# Kuvio
 
-[![CI](https://github.com/g72713752-ux/reelhaven/actions/workflows/ci.yml/badge.svg)](https://github.com/g72713752-ux/reelhaven/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-ffb224.svg)](LICENSE)
+[![CI](https://github.com/g72713752-ux/kuvio/actions/workflows/ci.yml/badge.svg)](https://github.com/g72713752-ux/kuvio/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-ffb224.svg)](LICENSE)
 
-**Reelhaven** — *open cinema, beautifully streamed* — is a complete, self-contained movie streaming site, REST API and custom in-browser player for a curated catalogue of **public-domain and Creative Commons films**. Every film streams from its original Internet Archive source, with its licence shown on the page. No accounts, no ads, no tracking, no npm dependencies.
+**Kuvio** — *open cinema, beautifully streamed* — is a complete, self-contained movie streaming site, REST API and custom in-browser player for a curated catalogue of **public-domain and Creative Commons films**. Every film streams from its original Internet Archive source, with its licence shown on the page. No accounts, no ads, no tracking, no npm dependencies.
 
-> **A note on the source request.** The original brief referenced `yomovies.marketing`. That site distributes copyrighted films without a licence, so Reelhaven does **not** scrape, mirror, link to or stream from it. Instead, Reelhaven delivers the same feature set — hero carousel, trending and curated rails, genre browsing, search, filters, watchlist, continue watching, recommendations, multi-quality streaming, subtitle tracks, share links, random play and a documented API — from legally redistributable films on the Internet Archive. Every catalogue item is admitted only if its archive metadata carries an explicit public-domain or Creative Commons licence URL.
+> **A note on the source request.** The original brief referenced `yomovies.marketing`. That site distributes copyrighted films without a licence, so Kuvio does **not** scrape, mirror, link to or stream from it. Instead, Kuvio delivers the same feature set — hero carousel, trending and curated rails, genre browsing, search, filters, watchlist, continue watching, recommendations, multi-quality streaming, subtitle tracks, share links, random play and a documented API — from legally redistributable films on the Internet Archive. Every catalogue item is admitted only if its archive metadata carries an explicit public-domain or Creative Commons licence URL.
 
 ---
 
@@ -13,13 +13,14 @@
 | Area | What you get |
 | --- | --- |
 | **Catalogue** | 240 curated films (1903–2016) across 19 genres, 410 stream sources, 124 subtitled titles. Baked into `data/catalog.json` for instant startup. |
-| **Home** | Auto-advancing hero carousel with watchlist, genre chips, ten curated rails (Trending, Top Rated, Newest, Film Noir, Sci-Fi, Horror, Animation, Quick Gems, Westerns, Silent Era), Continue Watching and an API promo band. |
+| **Interface** | Netflix-style streaming design: near-black canvas, signature red accent, Kuvio wordmark and gradient K icon, transparent-to-solid header with expandable search and guest profile menu, 16:9 landscape cards, full-bleed title pages and a mobile bottom navigation bar. |
+| **Home** | Auto-advancing billboard hero carousel (Play / More Info / My List), ranked **Top 10 Today** rail, genre chip strip, ten curated landscape-art rails (Trending Now, Newest Additions, Top Rated, Film Noir, Sci-Fi & Beyond, Gothic & Horror, Animation Classics, Westerns, The Silent Era, Quick Gems), Continue Watching and an API promo band. |
 | **Browse & search** | Debounced full-text search (title, director, genre, synopsis), genre / decade / runtime / rating filters, six sort orders, active-filter pills, clear-all, load-more pagination, shareable URLs and browser back/forward support. |
-| **Film detail** | Blurred backdrop, poster, genre links, synopsis, facts table (director, runtime, audience, quality, subtitles, licence, date added), quality pills, watchlist, share, archive-source link and a “More like this” rail. |
+| **Film detail** | Full-bleed backdrop with a landscape key-art card, genre links, synopsis, About sidebar with facts table (director, runtime, audience, quality, subtitles, licence, date added), watchlist, share, archive-source link and a “More like this” rail. |
 | **Custom player** | Play/pause, 10-second skip, drag-to-seek progress bar with buffered ranges and hover time tooltip, volume slider, mute, playback speed (0.5×–2×), quality switching that preserves position, WebVTT subtitles with language menu, Picture-in-Picture, fullscreen, auto-hiding controls, keyboard shortcuts, error recovery with retry/next-source, end screen with replay and up-next links, resume-where-you-left-off, and Media Session (OS/lock-screen) integration. |
-| **Library** | Watchlist stored in `localStorage` with a live header badge; progress tracking across sessions; Continue Watching rail on the home page. Data saved under the earlier `bestone:*` keys migrates automatically on first load. |
+| **Library** | Watchlist stored in `localStorage` under `kuvio:*` keys with a live header badge; progress tracking across sessions; Continue Watching rail on the home page. Data saved under the earlier `reelhaven:*` or `bestone:*` keys migrates automatically on first load. |
 | **REST API** | 15 JSON/binary endpoints under `/api/v1`, CORS enabled, gzip, no keys or rate limits, live **Try it** console on `/docs`, and an OpenAPI 3.1 document at `/api/v1/openapi.json`. |
-| **Robustness** | Same-origin stream proxy with HTTP Range support, poster proxy with generated SVG fallback, SRT → WebVTT conversion with caching, strict CSP and security headers, SPA fallback routing, responsive mobile layout with bottom navigation. |
+| **Robustness** | Same-origin stream proxy with HTTP Range support, poster proxy with generated 16:9 SVG key-art fallback, SRT → WebVTT conversion with caching, strict CSP and security headers, SPA fallback routing, responsive mobile layout with bottom navigation. |
 
 ---
 
@@ -28,13 +29,13 @@
 Requires **Node.js 20+** (tested on Node 24). There are no dependencies to install.
 
 ```bash
-cd reelhaven
+cd kuvio
 npm start                      # http://localhost:4321
 ```
 
 | URL | Purpose |
 | --- | --- |
-| `http://localhost:4321/` | Reelhaven web app |
+| `http://localhost:4321/` | Kuvio web app |
 | `http://localhost:4321/movies` | Browse, filter and search |
 | `http://localhost:4321/docs` | API documentation with live “Try it” requests |
 | `http://localhost:4321/api/v1` | REST API base URL |
@@ -46,12 +47,14 @@ npm start                      # http://localhost:4321
 | --- | --- | --- |
 | `PORT` | `4321` | HTTP port. |
 | `HOST` | `0.0.0.0` | Bind address. |
-| `REELHAVEN_CATALOG` | `data/catalog.json` | Path to an alternative catalogue file. The legacy name `BESTO_CATALOG` is still honoured. |
+| `KUVIO_CATALOG` | `data/catalog.json` | Path to an alternative catalogue file. The legacy names `REELHAVEN_CATALOG` and `BESTO_CATALOG` are still honoured. |
 
 ```bash
 PORT=8080 npm start
 npm run dev                    # node --watch
 ```
+
+> **Upgrading from Reelhaven or BestOne.** Earlier releases shipped under those names. Kuvio keeps full backwards compatibility: local watchlists, watch progress and player preferences are migrated from `reelhaven:*` / `bestone:*` to `kuvio:*` on first load, and `REELHAVEN_CATALOG` / `BESTO_CATALOG` continue to work. The REST API shape is unchanged.
 
 The web app works without any external JavaScript, CSS, font or image requests: fonts are self-hosted, posters are proxied by the server, and all code is vanilla ES modules.
 
@@ -174,7 +177,7 @@ Keyboard shortcuts only fire when focus is not in a form field.
 ## Project structure
 
 ```
-reelhaven/
+kuvio/
 ├── package.json              zero dependencies; start / dev / build:catalog / test
 ├── README.md
 ├── data/
@@ -182,13 +185,13 @@ reelhaven/
 ├── scripts/
 │   └── build-catalog.mjs     rebuilds data/catalog.json from archive.org
 ├── server/
-│   ├── index.mjs             entry point (PORT, HOST, REELHAVEN_CATALOG)
+│   ├── index.mjs             entry point (PORT, HOST, KUVIO_CATALOG)
 │   ├── app.mjs               HTTP server: API, stream/poster/subtitle proxies, static + SPA fallback
 │   ├── catalog.mjs           catalogue indexing, filtering, search, collections, stats, SRT→VTT
 │   └── openapi.mjs           OpenAPI 3.1 document builder
 ├── public/
 │   ├── index.html            app shell, icon sprite, header/footer/bottom nav
-│   ├── styles.css            complete design system and responsive layout
+│   ├── styles.css            Kuvio streaming design system and responsive layout
 │   ├── core.js               formatting, storage, API client, shared helpers
 │   ├── player.js             custom video player
 │   ├── app.js                router, views, interactions
@@ -244,7 +247,7 @@ Catalogue snapshots can drift as archive items change; if a stream or poster goe
 npm test
 ```
 
-`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the Reelhaven app backed by a fixture catalogue. It covers **35 tests**:
+`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the Kuvio app backed by a fixture catalogue. It covers **35 tests**:
 
 - **SRT→WebVTT** — commas, short fractions, missing hours, BOM/CRLF, pass-through.
 - **Catalogue API** — health, summary shape, pagination/clamping, every filter and sort, search relevance, `/search` validation, detail/related/404s, genres, years, collections (including hiding sparse shelves), home feed, random, stats and licence breakdown.
@@ -252,10 +255,10 @@ npm test
 - **API surface** — `/api` index, OpenAPI document shape, `404`/`405`/`OPTIONS`, malformed percent-encoding, gzip compression.
 - **Web app & static files** — index shell and security headers, MIME types for modules/CSS/fonts, SPA fallback routes, missing-asset 404s, path-traversal protection, gzip for HTML/JS, `HEAD`.
 
-The app was additionally verified end-to-end in Chromium (Playwright) across desktop (1440×900, 1366×768, 1024×600) and mobile (390×844): home hero/rails/wishlist, browse filters/search/pagination/history, detail, live archive playback, every player control and shortcut, quality switching, captions, fullscreen, Picture-in-Picture, resume/Continue Watching, end screen, error recovery, docs “Try it”, 404, and zero console errors.
+The app was additionally verified end-to-end in Chromium (Playwright) across desktop (1440×900) and mobile (390×844): Kuvio shell and API branding, header search and profile menu, legacy storage migration, hero carousel, Top 10 Today and rails, genre chips, browse filters/search/pagination/history, title page, live archive playback, every player control and shortcut, quality switching, captions, fullscreen, Picture-in-Picture, resume/Continue Watching, My List, docs “Try it”, 404, and zero console errors.
 
 ---
 
 ## Licence & attribution
 
-Reelhaven's own code is provided as-is for demonstration. Films, posters and subtitles remain the work of their respective creators and are streamed from the Internet Archive under the public-domain or Creative Commons terms recorded in each film's `license` field and linked on the film page. Music and other third-party elements inside a film may carry additional restrictions noted by the archive item; check the item page before redistribution or commercial use.
+Kuvio's own code is provided as-is for demonstration. Films, posters and subtitles remain the work of their respective creators and are streamed from the Internet Archive under the public-domain or Creative Commons terms recorded in each film's `license` field and linked on the film page. Music and other third-party elements inside a film may carry additional restrictions noted by the archive item; check the item page before redistribution or commercial use.

@@ -10,13 +10,14 @@ const port = Number(process.env.PORT || 4321);
 const host = process.env.HOST || '0.0.0.0';
 
 const { server } = createApp({
-  // REELHAVEN_CATALOG is canonical; BESTO_CATALOG is honoured for older deployments.
-  catalogPath: process.env.REELHAVEN_CATALOG || process.env.BESTO_CATALOG || resolve(ROOT, 'data/catalog.json'),
+  // KUVIO_CATALOG is canonical; both earlier names are honoured for older deployments.
+  catalogPath:
+    process.env.KUVIO_CATALOG || process.env.REELHAVEN_CATALOG || process.env.BESTO_CATALOG || resolve(ROOT, 'data/catalog.json'),
   publicDir: resolve(ROOT, 'public'),
 });
 
 server.listen(port, host, () => {
-  console.log(`Reelhaven is live → http://localhost:${port}`);
+  console.log(`Kuvio is live → http://localhost:${port}`);
   console.log(`  Web app : http://localhost:${port}/`);
   console.log(`  REST API: http://localhost:${port}/api/v1`);
   console.log(`  Docs    : http://localhost:${port}/docs`);

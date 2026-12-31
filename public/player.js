@@ -1,4 +1,4 @@
-// Reelhaven custom video player — built directly on the HTMLMediaElement API.
+// Kuvio custom video player — built directly on the HTMLMediaElement API.
 import {
   icon,
   esc,
@@ -574,8 +574,8 @@ export function initPlayer({ movie, root, addCleanup }) {
       if (typeof MediaMetadata !== 'undefined') {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: movie.title,
-          artist: movie.director || 'Reelhaven',
-          album: 'Reelhaven — public-domain cinema',
+          artist: movie.director || 'Kuvio',
+          album: 'Kuvio — public-domain cinema',
           artwork: [{ src: new URL(movie.poster || posterUrl(movie.id), location.origin).href, sizes: '600x900' }],
         });
       }
@@ -609,7 +609,7 @@ export function initPlayer({ movie, root, addCleanup }) {
       <h3>You finished ${esc(movie.title)}</h3>
       <p>Keep the marathon going with another pick from the catalogue.</p>
       <div class="p-endscreen-actions">
-        <button type="button" class="btn btn-primary btn-sm" id="p-replay">${icon('replay')} Watch again</button>
+        <button type="button" class="btn btn-play btn-sm" id="p-replay">${icon('replay')} Watch again</button>
         <a class="btn btn-ghost btn-sm" href="/movie/${encodeURIComponent(movie.id)}" data-link>${icon('info')} Details</a>
       </div>
       ${related.length

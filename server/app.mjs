@@ -8,7 +8,7 @@ import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
 import { buildOpenApi } from './openapi.mjs';
 
 const VERSION = '1.0.0';
-const UA = 'Reelhaven/1.0 (+public-domain catalogue demo)';
+const UA = 'Kuvio/1.0 (+public-domain catalogue demo)';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -257,7 +257,7 @@ export function createApp(options = {}) {
     if (pathname === '/api') {
       const origin = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || 'localhost'}`;
       return sendJson(req, res, 200, {
-        name: 'Reelhaven API',
+        name: 'Kuvio API',
         version: VERSION,
         docs: '/docs',
         openapi: `${origin}/api/v1/openapi.json`,
@@ -308,7 +308,7 @@ export function createApp(options = {}) {
     if (pathname === '/api/v1/health') {
       return sendJson(req, res, 200, {
         ok: true,
-        name: 'Reelhaven API',
+        name: 'Kuvio API',
         version: VERSION,
         movies: catalog.movies.length,
         uptimeSec: Math.floor((now() - startedAt) / 1000),
@@ -430,7 +430,7 @@ export function createApp(options = {}) {
       }
       return await serveStatic(req, res, url);
     } catch (err) {
-      console.error('[reelhaven] request failed:', err);
+      console.error('[kuvio] request failed:', err);
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Internal server error', code: 'INTERNAL_ERROR' }));

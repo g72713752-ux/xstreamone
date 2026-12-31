@@ -1,4 +1,4 @@
-// Reelhaven single-page application — router, views and interactions.
+// Kuvio single-page application — router, views and interactions.
 import {
   esc,
   icon,
@@ -28,7 +28,11 @@ const app = document.getElementById('app');
 const header = document.getElementById('site-header');
 const headerSearch = document.getElementById('header-search');
 const headerSearchInput = document.getElementById('header-search-input');
-const mobileSearchBtn = document.getElementById('mobile-search-btn');
+const headerSearchToggle = document.getElementById('header-search-toggle');
+const headerSearchClose = document.getElementById('header-search-close');
+const profile = document.getElementById('profile');
+const profileBtn = document.getElementById('profile-btn');
+const profileMenu = document.getElementById('profile-menu');
 const randomBtn = document.getElementById('random-btn');
 const navBadge = document.getElementById('nav-watchlist-count');
 
@@ -48,7 +52,7 @@ function runCleanups() {
     try {
       fn();
     } catch (err) {
-      console.error('[reelhaven] cleanup failed', err);
+      console.error('[kuvio] cleanup failed', err);
     }
   }
 }
@@ -64,7 +68,10 @@ function setTitle(title) {
 function setActiveNav(path) {
   let key = '';
   if (path === '/') key = 'home';
-  else if (path === '/movies' || path.startsWith('/movie/') || path.startsWith('/watch/')) key = 'movies';
+  else if (path === '/movies') {
+    const sp = new URLSearchParams(location.search);
+    key = sp.get('sort') === 'newest' && !sp.get('q') && !sp.get('genre') ? 'new' : 'movies';
+  } else if (path.startsWith('/movie/') || path.startsWith('/watch/')) key = 'movies';
   else if (path === '/watchlist') key = 'watchlist';
   else if (path === '/docs') key = 'docs';
   document.querySelectorAll('[data-nav]').forEach((el) => {
@@ -79,10 +86,32 @@ function setHeaderSearchValue(value) {
   if (headerSearchInput) headerSearchInput.value = value || '';
 }
 
-function closeMobileSearch() {
-  if (!header) return;
-  header.classList.remove('search-open');
-  if (mobileSearchBtn) mobileSearchBtn.setAttribute('aria-expanded', 'false');
+function openHeaderSearch() {
+  if (!headerSearch) return;
+  closeProfileMenu();
+  headerSearch.classList.add('open');
+  if (headerSearchToggle) headerSearchToggle.setAttribute('aria-expanded', 'true');
+}
+
+function closeHeaderSearch({ clear = false } = {}) {
+  if (!headerSearch) return;
+  headerSearch.classList.remove('open');
+  if (headerSearchToggle) headerSearchToggle.setAttribute('aria-expanded', 'false');
+  if (clear) setHeaderSearchValue('');
+}
+
+function closeProfileMenu() {
+  if (!profileMenu || !profileBtn) return;
+  profileMenu.hidden = true;
+  profileBtn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleProfileMenu() {
+  if (!profileMenu || !profileBtn) return;
+  const open = profileMenu.hidden;
+  if (open) closeHeaderSearch();
+  profileMenu.hidden = !open;
+  profileBtn.setAttribute('aria-expanded', String(open));
 }
 
 function navigate(href) {
@@ -98,7 +127,8 @@ function navigate(href) {
 async function renderRoute({ scroll = true } = {}) {
   const seq = ++routeSeq;
   runCleanups();
-  closeMobileSearch();
+  closeHeaderSearch();
+  closeProfileMenu();
 
   const path = currentPath();
   const parts = path
@@ -111,6 +141,10 @@ async function renderRoute({ scroll = true } = {}) {
         return p;
       }
     });
+
+  document.body.classList.toggle('home-route', path === '/');
+  document.body.classList.toggle('watch-route', parts[0] === 'watch' && parts.length === 2);
+  if (header) header.classList.remove('scrolled');
 
   setActiveNav(path);
   if (scroll) window.scrollTo(0, 0);
@@ -161,10 +195,10 @@ function syncSavedUI(id) {
     const use = el.querySelector('use');
     if (use) use.setAttribute('href', saved ? '#i-bookmark-fill' : '#i-bookmark');
     const label = el.querySelector('[data-save-label]');
-    if (label) label.textContent = saved ? 'In Watchlist' : 'Watchlist';
+    if (label) label.textContent = saved ? 'In My List' : 'My List';
     if (el.classList.contains('card-save')) {
-      el.title = saved ? 'In your watchlist' : 'Add to watchlist';
-      el.setAttribute('aria-label', saved ? 'Remove from watchlist' : 'Add to watchlist');
+      el.title = saved ? 'In My List' : 'Add to My List';
+      el.setAttribute('aria-label', saved ? 'Remove from My List' : 'Add to My List');
     }
   });
 }
@@ -176,8 +210,8 @@ function toggleSaved(id) {
     setWatchlist(list.filter((m) => m.id !== id));
     syncSavedUI(id);
     updateWatchlistBadge();
-    toast(`Removed “${truncate(existing.title || 'Film', 30)}” from watchlist`, '', 'trash');
-    document.dispatchEvent(new CustomEvent('reelhaven:saved', { detail: { id, saved: false } }));
+    toast(`Removed “${truncate(existing.title || 'Film', 30)}” from My List`, '', 'trash');
+    document.dispatchEvent(new CustomEvent('kuvio:saved', { detail: { id, saved: false } }));
     return;
   }
   const progress = getProgress(id);
@@ -191,8 +225,8 @@ function toggleSaved(id) {
   cacheMovie(summary);
   syncSavedUI(id);
   updateWatchlistBadge();
-  toast(`Added “${truncate(summary.title, 30)}” to watchlist`, 'gold', 'bookmark-fill');
-  document.dispatchEvent(new CustomEvent('reelhaven:saved', { detail: { id, saved: true } }));
+  toast(`Added “${truncate(summary.title, 30)}” to My List`, 'gold', 'bookmark-fill');
+  document.dispatchEvent(new CustomEvent('kuvio:saved', { detail: { id, saved: true } }));
 }
 
 function errorView(message) {
@@ -201,7 +235,7 @@ function errorView(message) {
     <h3>Something went wrong</h3>
     <p>${esc(message)}</p>
     <div class="notfound-actions">
-      <button type="button" class="btn btn-primary" data-retry-route>${icon('replay')} Try again</button>
+      <button type="button" class="btn btn-play" data-retry-route>${icon('replay')} Try again</button>
       <a class="btn btn-ghost" href="/" data-link>Go home</a>
     </div>
   </div></div>`;
@@ -209,13 +243,13 @@ function errorView(message) {
 
 function renderNotFound(seq) {
   if (seq !== routeSeq) return;
-  setTitle('Page not found — Reelhaven');
+  setTitle('Page not found — Kuvio');
   app.innerHTML = `<div class="container notfound">
     <div class="notfound-code">404</div>
-    <h1>This reel is missing</h1>
+    <h1>This scene is missing</h1>
     <p>The page or film you were looking for isn’t in our archive. Try a search, or head back to the catalogue.</p>
     <div class="notfound-actions">
-      <a class="btn btn-primary" href="/" data-link>${icon('home')} Back home</a>
+      <a class="btn btn-play" href="/" data-link>${icon('home')} Back home</a>
       <a class="btn btn-ghost" href="/movies" data-link>${icon('grid')} Browse films</a>
     </div>
   </div>`;
@@ -232,14 +266,15 @@ function cardHtml(movie, opts = {}) {
   const metaBits = [];
   if (m.year) metaBits.push(esc(String(m.year)));
   if (m.genres && m.genres[0]) metaBits.push(esc(m.genres[0]));
+  if (m.runtime) metaBits.push(fmtRuntime(m.runtime));
   const label = `${m.title}${m.year ? ` (${m.year})` : ''}`;
-  return `<article class="card" data-movie="${id}">
+  return `<article class="card${opts.rank ? ' card-ranked' : ''}" data-movie="${id}">
     <div class="card-poster">
-      <img class="card-img" src="${esc(m.poster || posterUrl(m.id))}" alt="${title} poster" loading="lazy" decoding="async" width="180" height="270">
+      <img class="card-img" src="${esc(m.poster || posterUrl(m.id))}" alt="${title} artwork" loading="lazy" decoding="async" width="600" height="338">
       <div class="card-shade"></div>
       <div class="card-top">
         ${m.rating ? `<span class="card-rating">${icon('star')} ${Number(m.rating).toFixed(1)}</span>` : '<span></span>'}
-        <button type="button" class="card-save${saved ? ' saved' : ''}" data-save="${id}" aria-pressed="${saved}" aria-label="${esc(saved ? `Remove ${label} from watchlist` : `Add ${label} to watchlist`)}" title="${saved ? 'In your watchlist' : 'Add to watchlist'}">${icon(saved ? 'bookmark-fill' : 'bookmark')}</button>
+        <button type="button" class="card-save${saved ? ' saved' : ''}" data-save="${id}" aria-pressed="${saved}" aria-label="${esc(saved ? `Remove ${label} from My List` : `Add ${label} to My List`)}" title="${saved ? 'In My List' : 'Add to My List'}">${icon(saved ? 'bookmark-fill' : 'bookmark')}</button>
       </div>
       <a class="card-link" href="/movie/${eid}" data-link aria-label="${esc(`${label} — details`)}"></a>
       <a class="card-play" href="/watch/${eid}" data-link aria-label="${esc(`Play ${label}`)}" title="Play now">${icon('play')}</a>
@@ -252,14 +287,15 @@ function cardHtml(movie, opts = {}) {
   </article>`;
 }
 
-function railSectionHtml({ id, kicker, title, subtitle, href = null, linkLabel = 'See all', items, progressOverride = null }) {
+function railSectionHtml({ id, kicker, title, subtitle, href = null, linkLabel = 'Explore All', items, progressOverride = null, ranked = false }) {
   const cards = items
-    .map((m) => {
+    .map((m, i) => {
       const bar = progressOverride ? progressOverride(m) : undefined;
-      return cardHtml(m, bar !== undefined ? { progress: bar } : {});
+      const card = cardHtml(m, bar !== undefined ? { progress: bar } : {});
+      return ranked ? `<div class="top10-item"><span class="top10-rank" aria-hidden="true">${i + 1}</span>${card}</div>` : card;
     })
     .join('');
-  return `<section class="home-section" aria-labelledby="${id}-title">
+  return `<section class="home-section${ranked ? ' row-ranked' : ''}" aria-labelledby="${id}-title">
     <div class="section-head">
       <div class="section-head-left">
         <div class="section-kicker">${esc(kicker)}</div>
@@ -267,12 +303,14 @@ function railSectionHtml({ id, kicker, title, subtitle, href = null, linkLabel =
         ${subtitle ? `<p class="section-sub">${esc(subtitle)}</p>` : ''}
       </div>
       <div class="section-tools">
-        <button type="button" class="rail-btn" data-rail-scroll="-1" data-rail-target="${id}" aria-label="Scroll ${esc(title)} left">${icon('chevron-left')}</button>
-        <button type="button" class="rail-btn" data-rail-scroll="1" data-rail-target="${id}" aria-label="Scroll ${esc(title)} right">${icon('chevron-right')}</button>
-        ${href ? `<a class="section-link" href="${href}" data-link>${esc(linkLabel)} ${icon('arrow-right')}</a>` : ''}
+        ${href ? `<a class="section-link" href="${href}" data-link>${esc(linkLabel)} ${icon('chevron-right')}</a>` : ''}
       </div>
     </div>
-    <div class="rail-wrap"><div class="rail" id="${id}">${cards}</div></div>
+    <div class="rail-wrap">
+      <button type="button" class="rail-btn rail-prev" data-rail-scroll="-1" data-rail-target="${id}" aria-label="Scroll ${esc(title)} left">${icon('chevron-left')}</button>
+      <div class="rail${ranked ? ' rail-ranked' : ''}" id="${id}">${cards}</div>
+      <button type="button" class="rail-btn rail-next" data-rail-scroll="1" data-rail-target="${id}" aria-label="Scroll ${esc(title)} right">${icon('chevron-right')}</button>
+    </div>
   </section>`;
 }
 
@@ -281,11 +319,13 @@ function railSectionHtml({ id, kicker, title, subtitle, href = null, linkLabel =
    ========================================================================== */
 
 async function renderHome(seq) {
-  setTitle('Reelhaven — Open cinema, beautifully streamed');
-  app.innerHTML = `<div class="container">
+  setTitle('Kuvio — Open cinema, beautifully streamed');
+  app.innerHTML = `<div class="home-skeleton">
     <div class="sk sk-hero"></div>
-    <div class="sk sk-line w40" style="margin-top:44px;height:26px"></div>
-    <div class="grid" style="margin-top:20px">${'<div class="sk sk-card"></div>'.repeat(6)}</div>
+    <div class="sk-line-row"><div class="sk sk-line" style="width:180px;height:22px"></div></div>
+    <div class="sk-cards">${'<div class="sk sk-card"></div>'.repeat(5)}</div>
+    <div class="sk-line-row"><div class="sk sk-line" style="width:150px;height:22px"></div></div>
+    <div class="sk-cards">${'<div class="sk sk-card"></div>'.repeat(5)}</div>
   </div>`;
 
   let data;
@@ -325,36 +365,50 @@ async function renderHome(seq) {
       })
     : '';
 
-  const genreSection = genres.length
-    ? `<section class="home-section" aria-labelledby="genre-heading">
-        <div class="section-head">
-          <div class="section-head-left">
-            <div class="section-kicker">Find your mood</div>
-            <h2 class="section-title" id="genre-heading">Browse by genre</h2>
-          </div>
-          <div class="section-tools"><a class="section-link" href="/movies" data-link>All films ${icon('arrow-right')}</a></div>
+  const genreStrip = genres.length
+    ? `<section class="home-section genre-strip" aria-label="Browse by genre">
+        <div class="chips-scroll">
+          <span class="genre-strip-label">Browse by genre</span>
+          ${genres.map((g) => `<a class="chip" href="/movies?genre=${encodeURIComponent(g.name)}" data-link>${esc(g.name)} <span>${g.count}</span></a>`).join('')}
         </div>
-        <div class="chips-scroll">${genres.map((g) => `<a class="chip" href="/movies?genre=${encodeURIComponent(g.name)}" data-link>${esc(g.name)} <span>${g.count}</span></a>`).join('')}</div>
       </section>`
     : '';
 
-  const collectionSections = collections
-    .map((c, i) => railSectionHtml({
-      id: `rail-col-${i}`,
-      kicker: i === 0 ? 'Popular right now' : 'Curated collection',
+  const bySlug = Object.fromEntries(collections.map((c) => [c.slug, c]));
+  const preferred = ['trending', 'newly-added', 'top-rated', 'film-noir', 'sci-fi', 'horror', 'animation', 'westerns', 'silent-era', 'quick-gems'];
+  const ordered = [
+    ...preferred.map((slug) => bySlug[slug]).filter(Boolean),
+    ...collections.filter((c) => !preferred.includes(c.slug)),
+  ];
+
+  const rows = [];
+  for (const c of ordered) {
+    if (c.slug === 'trending' && c.items.length >= 4) {
+      rows.push(railSectionHtml({
+        id: 'rail-top10',
+        kicker: 'Everyone is watching',
+        title: 'Top 10 Today',
+        subtitle: 'The most-watched films on Kuvio right now',
+        items: c.items.slice(0, 10),
+        ranked: true,
+      }));
+    }
+    rows.push(railSectionHtml({
+      id: `rail-${c.slug}`,
+      kicker: c.subtitle || 'Curated collection',
       title: c.title,
       subtitle: c.subtitle,
       href: c.href,
-      linkLabel: 'See all',
+      linkLabel: 'Explore All',
       items: c.items,
-    }))
-    .join('');
+    }));
+  }
 
   app.innerHTML = `${featured.length ? heroSectionHtml() : ''}
-    <div class="container">
+    <div class="home-body">
       ${continueRail}
-      ${genreSection}
-      ${collectionSections}
+      ${genreStrip}
+      ${rows.join('')}
       ${apiBandHtml()}
     </div>`;
 
@@ -363,7 +417,7 @@ async function renderHome(seq) {
 }
 
 function heroSectionHtml() {
-  return `<section class="hero" id="hero" aria-roledescription="carousel" aria-label="Featured films">
+  return `<section class="hero" id="hero" aria-roledescription="carousel" aria-label="Featured film">
     <div class="hero-bg" id="hero-bg"></div>
     <div class="hero-bg-tint"></div>
     <div class="hero-inner">
@@ -400,20 +454,23 @@ function initHero(featured) {
     const saved = isSavedId(m.id);
     const p = getProgress(m.id);
     const resume = p && p.currentTime > 5 && (!p.duration || p.currentTime < p.duration - 20) ? p.currentTime : 0;
+    const lic = m.license && (typeof m.license === 'string' ? m.license : m.license.name);
     slide.innerHTML = `
-      <div class="hero-eyebrow">Featured presentation</div>
+      <div class="hero-eyebrow"><span class="hero-k" aria-hidden="true">K</span><span>Featured Film</span></div>
       <h1 class="hero-title">${esc(m.title)}</h1>
       <div class="hero-meta">
-        ${m.year ? `<span>${m.year}</span><span class="dot"></span>` : ''}
-        ${m.rating ? `<span class="rating-badge">${icon('star')} ${Number(m.rating).toFixed(1)}</span><span class="dot"></span>` : ''}
-        <span>${icon('clock')} ${fmtRuntime(m.runtime)}</span>
+        ${m.rating ? `<span class="rating-badge">${icon('star')} ${Number(m.rating).toFixed(1)}</span>` : ''}
+        ${m.year ? `<span>${m.year}</span>` : ''}
+        <span>${fmtRuntime(m.runtime)}</span>
+        <span class="quality-pill">HD</span>
+        ${lic ? `<span class="pill">${esc(lic)}</span>` : ''}
         ${(m.genres || []).slice(0, 3).map((g) => `<span class="dot"></span><span>${esc(g)}</span>`).join('')}
       </div>
       <p class="hero-synopsis">${esc(m.synopsis || 'A landmark film from the open archive, free to stream.')}</p>
       <div class="hero-actions">
-        <a class="btn btn-primary btn-lg" href="/watch/${eid}" data-link>${icon('play')} ${resume ? `Resume · ${fmtClock(resume)}` : 'Watch now'}</a>
-        <a class="btn btn-ghost btn-lg" href="/movie/${eid}" data-link>${icon('info')} More info</a>
-        <button type="button" class="icon-btn" data-save="${esc(m.id)}" aria-pressed="${saved}" aria-label="${saved ? 'Remove from watchlist' : 'Add to watchlist'}" title="Watchlist">${icon(saved ? 'bookmark-fill' : 'bookmark')}</button>
+        <a class="btn btn-play btn-lg" href="/watch/${eid}" data-link>${icon('play')} ${resume ? `Resume · ${fmtClock(resume)}` : 'Play'}</a>
+        <a class="btn btn-info btn-lg" href="/movie/${eid}" data-link>${icon('info')} More Info</a>
+        <button type="button" class="icon-btn hero-save" data-save="${esc(m.id)}" aria-pressed="${saved}" aria-label="${saved ? 'Remove from My List' : 'Add to My List'}" title="My List">${icon(saved ? 'bookmark-fill' : 'bookmark')}</button>
       </div>
       <div class="hero-controls">
         <button type="button" class="hero-arrow" data-hero="prev" aria-label="Previous featured film">${icon('chevron-left')}</button>
@@ -426,10 +483,11 @@ function initHero(featured) {
     if (card) {
       card.innerHTML = `
         <div class="hero-card-frame">
-          <img src="${esc(m.poster || posterUrl(m.id))}" alt="" width="600" height="900">
+          <img src="${esc(m.poster || posterUrl(m.id))}" alt="" width="600" height="338">
           <span class="hero-card-stamp">Featured</span>
+          <span class="hero-card-play" aria-hidden="true">${icon('play')}</span>
         </div>
-        <div class="hero-card-caption"><span>Now streaming</span><strong>${m.year ? `${esc(String(m.year))} · ` : ''}${esc(m.sources?.[0]?.label || 'HD')}</strong></div>`;
+        <div class="hero-card-caption"><span>Now streaming</span><strong>${m.year ? `${esc(String(m.year))} · ` : ''}${esc((m.genres || [])[0] || m.sources?.[0]?.label || 'HD')}</strong></div>`;
     }
     schedule();
   }
@@ -467,9 +525,9 @@ function apiBandHtml() {
       <div>
         <div class="eyebrow">Built for developers</div>
         <h2 id="api-heading">One catalogue.<br>A real REST API.</h2>
-        <p>Every film, genre, stream and subtitle on Reelhaven is served by the same open JSON API. No keys, no rate limits — query it, build on it, remix it.</p>
+        <p>Every film, genre, stream and subtitle on Kuvio is served by the same open JSON API. No keys, no rate limits — query it, build on it, remix it.</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
-          <a class="btn btn-primary" href="/docs" data-link>${icon('code')} Explore the API</a>
+          <a class="btn btn-play" href="/docs" data-link>${icon('code')} Explore the API</a>
           <a class="btn btn-ghost" href="/api/v1/openapi.json" target="_blank" rel="noopener">${icon('external')} OpenAPI spec</a>
         </div>
       </div>
@@ -517,12 +575,13 @@ function getYears() {
 function browseSkeleton() {
   return `<div class="page"><div class="container">
     <div class="page-head">
-      <div class="sk sk-line" style="height:12px;width:110px"></div>
-      <div class="sk sk-line" style="height:50px;width:min(440px,72%);margin-top:14px"></div>
+      <div class="sk sk-line" style="height:12px;width:90px"></div>
+      <div class="sk sk-line" style="height:46px;width:min(420px,70%);margin-top:14px"></div>
       <div class="sk sk-line w60"></div>
     </div>
-    <div class="sk" style="height:68px;border-radius:16px;margin:26px 0 38px"></div>
-    <div class="grid">${'<div class="sk sk-card"></div>'.repeat(12)}</div>
+    <div class="genre-chips" style="margin-top:22px">${'<div class="sk" style="width:96px;height:34px;border-radius:999px;flex:none"></div>'.repeat(6)}</div>
+    <div class="sk" style="height:46px;border-radius:6px;margin:14px 0 30px"></div>
+    <div class="grid">${'<div class="sk sk-card"></div>'.repeat(10)}</div>
   </div></div>`;
 }
 
@@ -532,7 +591,7 @@ function runtimeLabel(value) {
 }
 
 async function renderBrowse(seq) {
-  setTitle('Browse movies — Reelhaven');
+  setTitle('Browse movies — Kuvio');
   app.innerHTML = browseSkeleton();
 
   const [genres, years] = await Promise.all([getGenres().catch(() => []), getYears().catch(() => [])]);
@@ -566,20 +625,20 @@ async function renderBrowse(seq) {
   app.innerHTML = `<div class="page">
     <div class="container">
       <div class="page-head">
-        <div class="eyebrow">The catalogue</div>
+        <div class="eyebrow">Browse</div>
         <h1 class="page-title" id="browse-title">Browse all films</h1>
         <p class="page-sub" id="browse-sub">Public-domain and Creative Commons cinema, sorted however you like.</p>
+      </div>
+      <div class="genre-chips" id="genre-chips" role="group" aria-label="Filter by genre">
+        <button type="button" class="chip${initialGenre ? '' : ' active'}" data-genre-chip="" aria-pressed="${initialGenre ? 'false' : 'true'}">All genres</button>
+        ${initialGenre && !genreNames.has(initialGenre) ? `<button type="button" class="chip active" data-genre-chip="${esc(initialGenre)}" aria-pressed="true">${esc(initialGenre)}</button>` : ''}
+        ${genres.map((g) => `<button type="button" class="chip${g.name === initialGenre ? ' active' : ''}" data-genre-chip="${esc(g.name)}" aria-pressed="${g.name === initialGenre}">${esc(g.name)} <span>${g.count}</span></button>`).join('')}
       </div>
       <div class="filters" role="search" aria-label="Filter movies">
         <div class="field field-search">
           ${icon('search')}
           <input id="browse-q" class="input" type="search" placeholder="Search titles, directors, genres, synopses…" aria-label="Search movies" autocomplete="off" value="${esc(initialQ)}">
         </div>
-        <select id="browse-genre" class="select" aria-label="Genre">
-          <option value="">All genres</option>
-          ${initialGenre && !genreNames.has(initialGenre) ? `<option value="${esc(initialGenre)}" selected>${esc(initialGenre)}</option>` : ''}
-          ${genres.map((g) => `<option value="${esc(g.name)}"${g.name === initialGenre ? ' selected' : ''}>${esc(g.name)} (${g.count})</option>`).join('')}
-        </select>
         <select id="browse-decade" class="select" aria-label="Decade">
           <option value="">Any decade</option>
           ${decades.map((d) => `<option value="${d}"${String(d) === initialDecade ? ' selected' : ''}>${d}s</option>`).join('')}
@@ -611,7 +670,6 @@ async function renderBrowse(seq) {
   const summaryEl = pageEl.querySelector('#result-summary');
   const pillsEl = pageEl.querySelector('#active-filters');
   const qInput = pageEl.querySelector('#browse-q');
-  const genreSel = pageEl.querySelector('#browse-genre');
   const decadeSel = pageEl.querySelector('#browse-decade');
   const runtimeSel = pageEl.querySelector('#browse-runtime');
   const sortSel = pageEl.querySelector('#browse-sort');
@@ -633,13 +691,11 @@ async function renderBrowse(seq) {
     const q = cur.get('q') || '';
     if (qInput.value !== q) qInput.value = q;
     const g = cur.get('genre') || '';
-    if (g && ![...genreSel.options].some((o) => o.value === g)) {
-      const opt = document.createElement('option');
-      opt.value = g;
-      opt.textContent = g;
-      genreSel.appendChild(opt);
-    }
-    genreSel.value = g;
+    pageEl.querySelectorAll('[data-genre-chip]').forEach((chip) => {
+      const on = chip.dataset.genreChip === g;
+      chip.classList.toggle('active', on);
+      chip.setAttribute('aria-pressed', String(on));
+    });
     decadeSel.value = (cur.get('decade') || '').replace(/s$/i, '');
     runtimeSel.value = cur.get('maxRuntime') || '';
     const sort = cur.get('sort') || (q ? 'relevance' : 'popular');
@@ -667,7 +723,7 @@ async function renderBrowse(seq) {
     }
     titleEl.textContent = title;
     subEl.textContent = sub;
-    setTitle(`${title} — Reelhaven`);
+    setTitle(`${title} — Kuvio`);
   }
 
   function renderChrome(cur, total) {
@@ -736,10 +792,10 @@ async function renderBrowse(seq) {
     if (!data.total) {
       resultsEl.innerHTML = `<div class="empty-state">
         <div class="empty-icon">${icon('search')}</div>
-        <h3>No films found</h3>
-        <p>Nothing in the archive matches those filters. Try a shorter search, a different decade, or clear everything to see the full catalogue.</p>
+        <h3>No results found</h3>
+        <p>Try a different title, genre or decade — or clear your filters to browse the whole catalogue.</p>
         <div class="notfound-actions">
-          <button type="button" class="btn btn-primary" data-clear>${icon('x')} Clear all filters</button>
+          <button type="button" class="btn btn-play" data-clear>${icon('x')} Clear filters</button>
           <a class="btn btn-ghost" href="/movies" data-link>Browse everything</a>
         </div>
       </div>`;
@@ -784,6 +840,14 @@ async function renderBrowse(seq) {
   }
 
   pageEl.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-genre-chip]');
+    if (chip) {
+      if ((params().get('genre') || '') !== chip.dataset.genreChip) {
+        applyFilters({ genre: chip.dataset.genreChip });
+        syncControls();
+      }
+      return;
+    }
     if (e.target.closest('[data-clear]')) {
       clearAll();
       return;
@@ -811,7 +875,6 @@ async function renderBrowse(seq) {
     }, 320);
   });
 
-  genreSel.addEventListener('change', () => applyFilters({ genre: genreSel.value }));
   decadeSel.addEventListener('change', () => applyFilters({ decade: decadeSel.value }));
   runtimeSel.addEventListener('change', () => applyFilters({ maxRuntime: runtimeSel.value }));
   sortSel.addEventListener('change', () => applyFilters({ sort: sortSel.value }));
@@ -833,21 +896,21 @@ async function renderBrowse(seq) {
    ========================================================================== */
 
 function detailSkeleton() {
-  return `<div class="detail-page"><div class="detail-inner">
+  return `<div class="detail-page"><section class="detail-hero"><div class="detail-hero-inner">
     <div class="sk sk-line" style="width:110px;height:14px;margin-bottom:28px"></div>
-    <div class="detail-grid">
-      <div class="sk" style="aspect-ratio:2/3;border-radius:18px"></div>
+    <div class="detail-hero-grid">
       <div>
-        <div class="sk sk-line" style="width:210px;height:20px;margin-bottom:18px"></div>
-        <div class="sk sk-line" style="width:72%;height:66px;margin-bottom:20px"></div>
+        <div class="sk sk-line" style="width:200px;height:20px;margin-bottom:18px"></div>
+        <div class="sk sk-line" style="width:min(520px,80%);height:70px;margin-bottom:20px"></div>
         <div class="sk sk-line w40"></div>
         <div class="sk sk-line w80" style="margin-top:24px"></div>
         <div class="sk sk-line w80"></div>
         <div class="sk sk-line w60"></div>
-        <div class="sk sk-line w40" style="height:46px;border-radius:999px;margin-top:28px"></div>
+        <div class="sk sk-line w40" style="height:48px;margin-top:28px;border-radius:6px"></div>
       </div>
+      <div class="sk" style="aspect-ratio:16/9;border-radius:10px"></div>
     </div>
-  </div></div>`;
+  </div></section></div>`;
 }
 
 function factsHtml(movie) {
@@ -856,10 +919,10 @@ function factsHtml(movie) {
   const subLangs = [...new Set((movie.subtitles || []).map((s) => s.language))];
   const rows = [
     ['Director', movie.director ? esc(movie.director) : 'Unknown'],
-    ['Released', movie.year ? String(movie.year) : '—'],
+    ['Year', movie.year ? String(movie.year) : '—'],
     ['Runtime', fmtRuntime(movie.runtime)],
-    ['Audience', movie.rating ? `${Number(movie.rating).toFixed(1)} / 5${movie.downloads ? ` · ${fmtCount(movie.downloads)} views` : ''}` : 'Unrated'],
-    ['Quality', sources.length ? esc(sources.map((s) => s.label).join(' · ')) : '—'],
+    ['Rating', movie.rating ? `${Number(movie.rating).toFixed(1)} / 5${movie.downloads ? ` · ${fmtCount(movie.downloads)} views` : ''}` : 'Unrated'],
+    ['Video', sources.length ? esc(sources.map((s) => s.label).join(' · ')) : '—'],
     ['Subtitles', subLangs.length ? esc(subLangs.join(', ')) : 'None'],
     ['Licence', lic.url ? `<a href="${esc(lic.url)}" target="_blank" rel="noopener">${esc(lic.name || 'View licence')} ${icon('external')}</a>` : esc(lic.name || 'Public Domain')],
     ['Added', movie.added ? fmtDate(movie.added) : '—'],
@@ -868,7 +931,7 @@ function factsHtml(movie) {
 }
 
 async function renderDetail(seq, id) {
-  setTitle('Film details — Reelhaven');
+  setTitle('Film details — Kuvio');
   app.innerHTML = detailSkeleton();
 
   let movie;
@@ -886,7 +949,7 @@ async function renderDetail(seq, id) {
   if (seq !== routeSeq) return;
 
   cacheMovies([movie, ...(movie.related || [])]);
-  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Reelhaven`);
+  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Kuvio`);
 
   const eid = encodeURIComponent(movie.id);
   const saved = isSavedId(movie.id);
@@ -899,46 +962,64 @@ async function renderDetail(seq, id) {
     .join('');
 
   app.innerHTML = `<div class="detail-page">
-    <div class="detail-bg" style="background-image:url('${esc(posterUrl(movie.id))}')"></div>
-    <div class="detail-inner">
-      <a class="breadcrumb" href="/movies" data-link>${icon('arrow-left')} All movies</a>
-      <div class="detail-grid">
-        <div class="detail-poster">
-          <img src="${esc(movie.poster || posterUrl(movie.id))}" alt="${esc(movie.title)} poster" width="600" height="900">
-          <div class="detail-poster-caption"><span>${esc(lic.name || 'Public Domain')}</span><span>${movie.year || ''}</span></div>
-        </div>
-        <div class="detail-main">
-          <div class="detail-genres">${genres}</div>
-          <h1 class="detail-title">${esc(movie.title)}</h1>
-          <div class="detail-meta">
-            ${movie.year ? `<span>${movie.year}</span><span class="dot"></span>` : ''}
-            ${movie.rating ? `<span class="rating-badge">${icon('star')} ${Number(movie.rating).toFixed(1)}</span><span class="dot"></span>` : ''}
-            <span>${icon('clock')} ${fmtRuntime(movie.runtime)}</span>
-            ${movie.director ? `<span class="dot"></span><span>Directed by ${esc(movie.director)}</span>` : ''}
+    <section class="detail-hero">
+      <div class="detail-bg" style="background-image:url('${esc(posterUrl(movie.id))}')"></div>
+      <div class="detail-hero-inner">
+        <a class="breadcrumb" href="/movies" data-link>${icon('arrow-left')} All movies</a>
+        <div class="detail-hero-grid">
+          <div class="detail-main">
+            <div class="detail-genres">${genres}</div>
+            <h1 class="detail-title">${esc(movie.title)}</h1>
+            <div class="detail-meta">
+              ${movie.rating ? `<span class="rating-badge">${icon('star')} ${Number(movie.rating).toFixed(1)}</span>` : ''}
+              ${movie.year ? `<span>${movie.year}</span>` : ''}
+              <span>${fmtRuntime(movie.runtime)}</span>
+              <span class="quality-pill">HD</span>
+              ${lic.name ? `<span class="pill">${esc(lic.name)}</span>` : ''}
+              ${movie.director ? `<span class="dot"></span><span>Directed by ${esc(movie.director)}</span>` : ''}
+            </div>
+            <div class="detail-actions">
+              <a class="btn btn-play btn-lg" href="/watch/${eid}" data-link>${icon('play')} ${resumeAt ? `Resume · ${fmtClock(resumeAt)}` : 'Play'}</a>
+              <button type="button" class="btn btn-ghost btn-lg${saved ? ' active' : ''}" data-save="${esc(movie.id)}" aria-pressed="${saved}">${icon(saved ? 'bookmark-fill' : 'bookmark')}<span data-save-label>${saved ? 'In My List' : 'My List'}</span></button>
+              <button type="button" class="btn btn-ghost btn-lg" data-share>${icon('share')}<span>Share</span></button>
+              ${movie.sourceUrl ? `<a class="btn btn-ghost btn-lg" href="${esc(movie.sourceUrl)}" target="_blank" rel="noopener">${icon('external')}<span>Archive source</span></a>` : ''}
+            </div>
+            <p class="detail-synopsis">${esc(movie.synopsis || 'No synopsis is available for this film yet.')}</p>
+            <div class="detail-chips">
+              ${sources.map((s) => `<span class="pill">${esc(s.label)}${s.size ? ` · ${fmtSize(s.size)}` : ''}</span>`).join('')}
+              ${movie.hasSubtitles ? `<span class="pill accent">${icon('cc')} Subtitles</span>` : ''}
+            </div>
           </div>
-          <p class="detail-synopsis">${esc(movie.synopsis || 'No synopsis is available for this film yet.')}</p>
-          <div class="detail-actions">
-            <a class="btn btn-primary btn-lg" href="/watch/${eid}" data-link>${icon('play')} ${resumeAt ? `Resume from ${fmtClock(resumeAt)}` : 'Play now'}</a>
-            <button type="button" class="btn btn-ghost btn-lg${saved ? ' active' : ''}" data-save="${esc(movie.id)}" aria-pressed="${saved}">${icon(saved ? 'bookmark-fill' : 'bookmark')}<span data-save-label>${saved ? 'In Watchlist' : 'Watchlist'}</span></button>
-            <button type="button" class="btn btn-ghost btn-lg" data-share>${icon('share')}<span>Share</span></button>
-            ${movie.sourceUrl ? `<a class="btn btn-ghost btn-lg" href="${esc(movie.sourceUrl)}" target="_blank" rel="noopener">${icon('external')}<span>Archive source</span></a>` : ''}
-          </div>
-          <div class="detail-chips">
-            ${sources.map((s) => `<span class="pill">${esc(s.label)}${s.size ? ` · ${fmtSize(s.size)}` : ''}</span>`).join('')}
-            ${movie.hasSubtitles ? `<span class="pill gold">${icon('cc')} Subtitles</span>` : ''}
-          </div>
-          <div class="facts">${factsHtml(movie)}</div>
+          <aside class="detail-art" aria-hidden="true">
+            <div class="detail-art-frame">
+              <img src="${esc(movie.poster || posterUrl(movie.id))}" alt="" width="600" height="338">
+              <div class="detail-art-shade"></div>
+              <span class="hero-card-stamp">Featured</span>
+              <div class="detail-art-title">${esc(movie.title)}</div>
+            </div>
+            <div class="detail-art-caption"><span>${esc(lic.name || 'Public Domain')}</span><span>${movie.year || ''}</span></div>
+          </aside>
         </div>
       </div>
-      ${movie.related && movie.related.length
-        ? railSectionHtml({
-            id: 'rail-related',
-            kicker: 'Keep watching',
-            title: 'More like this',
-            subtitle: `Because you looked at ${movie.title}`,
-            items: movie.related,
-          })
-        : ''}
+    </section>
+    <div class="detail-body">
+      <div class="detail-more">
+        ${movie.related && movie.related.length
+          ? railSectionHtml({
+              id: 'rail-related',
+              kicker: 'Keep watching',
+              title: 'More Like This',
+              subtitle: `Because you looked at ${movie.title}`,
+              href: (movie.genres || [])[0] ? `/movies?genre=${encodeURIComponent(movie.genres[0])}` : '/movies',
+              linkLabel: 'Explore All',
+              items: movie.related,
+            })
+          : ''}
+      </div>
+      <aside class="detail-about" aria-label="About this film">
+        <h2>About <span>${esc(movie.title)}</span></h2>
+        <div class="facts">${factsHtml(movie)}</div>
+      </aside>
     </div>
   </div>`;
 
@@ -950,7 +1031,7 @@ async function renderDetail(seq, id) {
    ========================================================================== */
 
 async function renderWatch(seq, id) {
-  setTitle('Watching — Reelhaven');
+  setTitle('Watching — Kuvio');
   app.innerHTML = `<div class="watch-page">
     <div class="sk" style="aspect-ratio:16/9;border-radius:18px;max-height:calc(100vh - 170px)"></div>
     <div class="sk sk-line w40" style="margin-top:30px;height:40px"></div>
@@ -975,7 +1056,7 @@ async function renderWatch(seq, id) {
   const related = (movie.related || []).slice(0, 10);
   movie.related = related;
   cacheMovies([movie, ...related]);
-  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Reelhaven`);
+  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Kuvio`);
 
   const eid = encodeURIComponent(movie.id);
   const saved = isSavedId(movie.id);
@@ -986,7 +1067,7 @@ async function renderWatch(seq, id) {
     movie.rating ? `<span class="rating-badge">${icon('star')} ${Number(movie.rating).toFixed(1)}</span>` : '',
     `<span>${icon('clock')} ${fmtRuntime(movie.runtime)}</span>`,
     movie.director ? `<span>Directed by ${esc(movie.director)}</span>` : '',
-    lic.name ? `<span class="pill gold">${esc(lic.name)}</span>` : '',
+    lic.name ? `<span class="pill accent">${esc(lic.name)}</span>` : '',
     ...(movie.genres || []).map((g) => `<a href="/movies?genre=${encodeURIComponent(g)}" data-link style="color:var(--muted)">${esc(g)}</a>`),
   ].filter(Boolean);
 
@@ -1040,7 +1121,7 @@ async function renderWatch(seq, id) {
         <h3>Playback interrupted</h3>
         <p id="p-error-msg">The stream didn’t load. This is usually a brief network hiccup with the archive.</p>
         <div class="p-error-actions">
-          <button type="button" class="btn btn-primary btn-sm" id="p-retry">${icon('replay')} Retry</button>
+          <button type="button" class="btn btn-play btn-sm" id="p-retry">${icon('replay')} Retry</button>
           <button type="button" class="btn btn-ghost btn-sm" id="p-next-source" hidden>Try another source</button>
         </div>
       </div>
@@ -1050,7 +1131,7 @@ async function renderWatch(seq, id) {
         <h1 class="watch-title">${esc(movie.title)}</h1>
         <div class="watch-meta">${metaBits.join('<span class="dot"></span>')}</div>
         <div class="watch-actions">
-          <button type="button" class="btn btn-ghost${saved ? ' active' : ''}" data-save="${esc(movie.id)}" aria-pressed="${saved}">${icon(saved ? 'bookmark-fill' : 'bookmark')}<span data-save-label>${saved ? 'In Watchlist' : 'Watchlist'}</span></button>
+          <button type="button" class="btn btn-ghost${saved ? ' active' : ''}" data-save="${esc(movie.id)}" aria-pressed="${saved}">${icon(saved ? 'bookmark-fill' : 'bookmark')}<span data-save-label>${saved ? 'In My List' : 'My List'}</span></button>
           <button type="button" class="btn btn-ghost" data-share>${icon('share')}<span>Share</span></button>
           <a class="btn btn-ghost" href="/movie/${eid}" data-link>${icon('info')}<span>Full details</span></a>
           ${movie.sourceUrl ? `<a class="btn btn-ghost" href="${esc(movie.sourceUrl)}" target="_blank" rel="noopener">${icon('external')}<span>Archive source</span></a>` : ''}
@@ -1080,7 +1161,7 @@ async function renderWatch(seq, id) {
           ${related.length
             ? related
                 .map((r) => `<a class="upnext-item" href="/watch/${encodeURIComponent(r.id)}" data-link>
-                  <span class="upnext-thumb"><img src="${esc(r.poster || posterUrl(r.id))}" alt="" loading="lazy" width="180" height="120"><span class="play-dot">${icon('play')}</span></span>
+                  <span class="upnext-thumb"><img src="${esc(r.poster || posterUrl(r.id))}" alt="" loading="lazy" width="600" height="338"><span class="play-dot">${icon('play')}</span></span>
                   <span class="upnext-text"><span class="upnext-name">${esc(r.title)}</span><span class="upnext-meta">${[r.year, (r.genres || [])[0], fmtRuntime(r.runtime)].filter(Boolean).map((x) => esc(x)).join(' · ')}</span></span>
                 </a>`)
                 .join('')
@@ -1100,7 +1181,7 @@ async function renderWatch(seq, id) {
    ========================================================================== */
 
 function renderWatchlist(seq) {
-  setTitle('Your watchlist — Reelhaven');
+  setTitle('My List — Kuvio');
 
   function draw() {
     if (seq !== routeSeq) return;
@@ -1109,14 +1190,14 @@ function renderWatchlist(seq) {
       app.innerHTML = `<div class="page"><div class="container">
         <div class="page-head">
           <div class="eyebrow">Your library</div>
-          <h1 class="page-title">Watchlist</h1>
+          <h1 class="page-title">My List</h1>
           <p class="page-sub">Films you save live in this browser — no account required.</p>
         </div>
-        <div class="empty-state" style="margin-top:26px">
+        <div class="empty-state">
           <div class="empty-icon">${icon('bookmark')}</div>
-          <h3>Nothing saved yet</h3>
-          <p>Tap the bookmark on any film to keep it here for later. Your list stays on this device.</p>
-          <a class="btn btn-primary" href="/movies" data-link>${icon('grid')} Browse films</a>
+          <h3>Your list is empty</h3>
+          <p>Save films you want to watch later. Your list stays on this device and is ready whenever you are.</p>
+          <a class="btn btn-play" href="/movies" data-link>${icon('play')} Find something to watch</a>
         </div>
       </div></div>`;
     } else {
@@ -1124,12 +1205,12 @@ function renderWatchlist(seq) {
         <div class="page-head watchlist-head">
           <div>
             <div class="eyebrow">Your library</div>
-            <h1 class="page-title">Watchlist</h1>
+            <h1 class="page-title">My List</h1>
             <p class="page-sub">${items.length} saved film${items.length === 1 ? '' : 's'} · stored on this device only.</p>
           </div>
-          <a class="btn btn-ghost btn-sm" href="/movies" data-link>${icon('grid')} Add more films</a>
+          <a class="btn btn-ghost btn-sm" href="/movies" data-link>${icon('plus')} Add more films</a>
         </div>
-        <div class="grid" style="margin-top:26px">${items.map((m) => cardHtml(m)).join('')}</div>
+        <div class="grid watchlist-grid">${items.map((m) => cardHtml(m)).join('')}</div>
       </div></div>`;
     }
     updateWatchlistBadge();
@@ -1139,8 +1220,8 @@ function renderWatchlist(seq) {
   const onSaved = (e) => {
     if (e.detail && e.detail.saved === false) draw();
   };
-  document.addEventListener('reelhaven:saved', onSaved);
-  addCleanup(() => document.removeEventListener('reelhaven:saved', onSaved));
+  document.addEventListener('kuvio:saved', onSaved);
+  addCleanup(() => document.removeEventListener('kuvio:saved', onSaved));
 }
 
 /* ==========================================================================
@@ -1183,7 +1264,7 @@ function endpointCardHtml(ep) {
 }
 
 async function renderDocs(seq) {
-  setTitle('API documentation — Reelhaven');
+  setTitle('API documentation — Kuvio');
   let stats = null;
   try {
     stats = await apiGet('/stats');
@@ -1245,8 +1326,8 @@ for (const movie of items) {
   app.innerHTML = `<div class="page"><div class="container">
     <div class="docs-hero">
       <div class="eyebrow">Developers</div>
-      <h1 class="page-title">Reelhaven API</h1>
-      <p class="page-sub">A free, keyless JSON API for every film on Reelhaven. This site runs entirely on these endpoints — browse the catalogue, pull metadata, proxy streams with Range requests and load subtitles as WebVTT.</p>
+      <h1 class="page-title">Kuvio API</h1>
+      <p class="page-sub">A free, keyless JSON API for every film on Kuvio. This site runs entirely on these endpoints — browse the catalogue, pull metadata, proxy streams with Range requests and load subtitles as WebVTT.</p>
       <div class="docs-base">
         <span class="pill gold">BASE URL</span>
         <code id="docs-base-url">${esc(base)}</code>
@@ -1355,37 +1436,74 @@ if (headerSearch) {
   headerSearch.addEventListener('submit', (e) => {
     e.preventDefault();
     const q = headerSearchInput ? headerSearchInput.value.trim() : '';
-    closeMobileSearch();
+    closeHeaderSearch();
     if (headerSearchInput) headerSearchInput.blur();
     navigate(`/movies${q ? `?q=${encodeURIComponent(q)}` : ''}`);
   });
 }
 
 if (headerSearchInput) {
+  headerSearchInput.addEventListener('focus', () => openHeaderSearch());
   headerSearchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (headerSearch && typeof headerSearch.requestSubmit === 'function') headerSearch.requestSubmit();
+      return;
+    }
     if (e.key === 'Escape') {
+      e.preventDefault();
       headerSearchInput.blur();
-      closeMobileSearch();
+      closeHeaderSearch();
     }
   });
 }
 
-if (mobileSearchBtn) {
-  mobileSearchBtn.addEventListener('click', () => {
-    const open = header.classList.toggle('search-open');
-    mobileSearchBtn.setAttribute('aria-expanded', String(open));
-    if (open && headerSearchInput) {
-      headerSearchInput.focus();
-      headerSearchInput.select();
+if (headerSearchToggle) {
+  headerSearchToggle.addEventListener('click', () => {
+    if (!headerSearch) return;
+    if (!headerSearch.classList.contains('open')) {
+      openHeaderSearch();
+      if (headerSearchInput) {
+        headerSearchInput.focus();
+        headerSearchInput.select();
+      }
+    } else if (headerSearchInput && headerSearchInput.value.trim()) {
+      if (typeof headerSearch.requestSubmit === 'function') headerSearch.requestSubmit();
+    } else {
+      closeHeaderSearch();
     }
   });
 }
 
-// Tap/click outside the mobile search closes it.
+if (headerSearchClose) {
+  headerSearchClose.addEventListener('click', () => {
+    if (headerSearchInput) headerSearchInput.blur();
+    closeHeaderSearch({ clear: true });
+  });
+}
+
+if (profileBtn) {
+  profileBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleProfileMenu();
+  });
+}
+
+function syncHeaderScroll() {
+  if (!header) return;
+  header.classList.toggle('scrolled', window.scrollY > 24);
+}
+window.addEventListener('scroll', syncHeaderScroll, { passive: true });
+
+// Clicks outside the search field / profile menu close them.
 document.addEventListener('click', (e) => {
-  if (!header || !header.classList.contains('search-open')) return;
-  if (e.target.closest('#header-search, #mobile-search-btn')) return;
-  closeMobileSearch();
+  if (headerSearch && headerSearch.classList.contains('open') && !e.target.closest('#header-search')) closeHeaderSearch();
+  if (profile && !e.target.closest('#profile')) closeProfileMenu();
+  else if (e.target.closest('#profile-menu')) closeProfileMenu();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeProfileMenu();
 });
 
 // In-page navigation for internal links.
@@ -1450,10 +1568,7 @@ document.addEventListener('keydown', (e) => {
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
   if (e.key === '/' && headerSearchInput && !document.fullscreenElement) {
     e.preventDefault();
-    if (window.matchMedia('(max-width: 900px)').matches && header && !header.classList.contains('search-open')) {
-      header.classList.add('search-open');
-      if (mobileSearchBtn) mobileSearchBtn.setAttribute('aria-expanded', 'true');
-    }
+    openHeaderSearch();
     headerSearchInput.focus();
     headerSearchInput.select();
   }
@@ -1469,4 +1584,5 @@ migrateLegacyStorage();
 const footerYear = document.getElementById('footer-year');
 if (footerYear) footerYear.textContent = String(new Date().getFullYear());
 updateWatchlistBadge();
+syncHeaderScroll();
 renderRoute();

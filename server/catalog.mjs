@@ -35,7 +35,7 @@ function buildPosterSvg(movie) {
   const lines = [];
   let line = '';
   for (const word of words) {
-    if ((line + ' ' + word).trim().length > 14 && line) {
+    if ((line + ' ' + word).trim().length > 18 && line) {
       lines.push(line.trim());
       line = word;
     } else {
@@ -44,35 +44,41 @@ function buildPosterSvg(movie) {
     if (lines.length === 3) break;
   }
   if (line && lines.length < 4) lines.push(line.trim());
-  const fontSize = lines.length >= 3 ? 58 : lines.length === 2 ? 68 : 76;
-  const startY = 470 - (lines.length - 1) * (fontSize * 0.55);
-  const text = lines
-    .slice(0, 4)
-    .map((l, i) => `<text x="46" y="${Math.round(startY + i * fontSize * 1.02)}" font-family="Arial Narrow, Arial, sans-serif" font-weight="800" font-size="${fontSize}" fill="#fff8e7" letter-spacing="-1">${esc(l)}</text>`)
+  const shown = lines.slice(0, 4);
+  const fontSize = shown.length >= 3 ? 64 : shown.length === 2 ? 74 : 86;
+  const startY = 420 - (shown.length - 1) * (fontSize * 0.52);
+  const text = shown
+    .map((l, i) => `<text x="64" y="${Math.round(startY + i * fontSize * 1.02)}" font-family="Arial Narrow, Arial, sans-serif" font-weight="800" font-size="${fontSize}" fill="#ffffff" letter-spacing="-1">${esc(l)}</text>`)
     .join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900" viewBox="0 0 600 900">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675">
   <defs>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="hsl(${hue} 58% 22%)"/>
-      <stop offset="0.55" stop-color="hsl(${hue2} 62% 15%)"/>
-      <stop offset="1" stop-color="#07090d"/>
+      <stop offset="0" stop-color="hsl(${hue} 52% 20%)"/>
+      <stop offset="0.55" stop-color="hsl(${hue2} 58% 13%)"/>
+      <stop offset="1" stop-color="#07070b"/>
     </linearGradient>
-    <radialGradient id="r" cx="0.8" cy="0.15" r="0.8">
-      <stop offset="0" stop-color="hsl(${hue2} 85% 55%)" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="hsl(${hue2} 85% 55%)" stop-opacity="0"/>
+    <radialGradient id="r" cx="0.82" cy="0.12" r="0.85">
+      <stop offset="0" stop-color="hsl(${hue2} 88% 54%)" stop-opacity="0.48"/>
+      <stop offset="1" stop-color="hsl(${hue2} 88% 54%)" stop-opacity="0"/>
     </radialGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0.45" stop-color="#050508" stop-opacity="0"/>
+      <stop offset="1" stop-color="#050508" stop-opacity="0.78"/>
+    </linearGradient>
   </defs>
-  <rect width="600" height="900" fill="url(#g)"/>
-  <rect width="600" height="900" fill="url(#r)"/>
-  <g stroke="#ffb224" stroke-width="2" opacity="0.55">
-    <line x1="46" y1="120" x2="150" y2="120"/>
+  <rect width="1200" height="675" fill="url(#g)"/>
+  <rect width="1200" height="675" fill="url(#r)"/>
+  <rect width="1200" height="675" fill="url(#fade)"/>
+  <g stroke="#ff453a" stroke-width="2" opacity="0.65">
+    <line x1="64" y1="128" x2="176" y2="128"/>
   </g>
-  <text x="46" y="106" font-family="Arial, sans-serif" font-size="20" font-weight="700" fill="#ffb224" letter-spacing="4">REELHAVEN</text>
-  <text x="46" y="640" font-family="Arial, sans-serif" font-size="26" font-weight="700" fill="#ffb224" letter-spacing="3">${esc(movie.year || '')}</text>
-  <text x="46" y="700" font-family="Arial, sans-serif" font-size="20" fill="#e9e2d0" opacity="0.85">${esc((movie.genres || []).slice(0, 2).join(' · '))}</text>
+  <text x="64" y="112" font-family="Arial, sans-serif" font-size="24" font-weight="800" fill="#ff453a" letter-spacing="6">KUVIO</text>
+  <text x="1136" y="112" text-anchor="end" font-family="Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff" opacity="0.55" letter-spacing="4">OPEN CINEMA</text>
   ${text}
-  <circle cx="500" cy="760" r="46" fill="#ffb224"/>
-  <path d="M486 736 L522 760 L486 784 Z" fill="#0b0c10"/>
+  <text x="64" y="596" font-family="Arial, sans-serif" font-size="30" font-weight="700" fill="#ff5a4f" letter-spacing="2">${esc(movie.year || '')}</text>
+  <text x="${movie.year ? 190 : 64}" y="596" font-family="Arial, sans-serif" font-size="24" fill="#d4d4dc" opacity="0.9">${esc((movie.genres || []).slice(0, 2).join(' · '))}</text>
+  <circle cx="1080" cy="596" r="46" fill="#ff453a" opacity="0.92"/>
+  <path d="M1067 573 L1101 596 L1067 619 Z" fill="#0b0b0f"/>
 </svg>`;
 }
 
