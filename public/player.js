@@ -1,4 +1,4 @@
-// Orvessa custom video player — built directly on the HTMLMediaElement API.
+// XstreamOne custom video player — built directly on the HTMLMediaElement API.
 import {
   icon,
   esc,
@@ -574,8 +574,8 @@ export function initPlayer({ movie, root, addCleanup }) {
       if (typeof MediaMetadata !== 'undefined') {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: movie.title,
-          artist: movie.director || 'Orvessa',
-          album: 'Orvessa — public-domain cinema',
+          artist: movie.director || 'XstreamOne',
+          album: 'XstreamOne — public-domain cinema',
           artwork: [{ src: new URL(movie.poster || posterUrl(movie.id), location.origin).href, sizes: '600x900' }],
         });
       }

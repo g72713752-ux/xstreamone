@@ -131,7 +131,7 @@ function startMockUpstream() {
 function buildCatalog(upstreamBase) {
   const poster = `${upstreamBase}/poster.jpg`;
   return {
-    meta: { name: 'Orvessa Test Fixture', builtAt: '2026-01-01T00:00:00.000Z', count: 7 },
+    meta: { name: 'XstreamOne Test Fixture', builtAt: '2026-01-01T00:00:00.000Z', count: 7 },
     movies: [
       {
         id: 'Alpha_Adventure.1940',
@@ -271,18 +271,40 @@ let server;
 let base;
 let tempDir;
 let appCatalog;
+let catalogFixturePath;
+let sessionCookie = '';
+
+function cookieFrom(res) {
+  const list = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie') || ''];
+  const raw = list.find((c) => c.startsWith('xso_session=')) || '';
+  return raw.split(';')[0];
+}
+
+async function openSession(origin = base) {
+  const res = await fetch(`${origin}/`);
+  await res.arrayBuffer();
+  return cookieFrom(res);
+}
+
+function apiFetch(pathOrUrl, init = {}, origin = base, cookie = sessionCookie) {
+  const url = /^https?:\/\//.test(pathOrUrl) ? pathOrUrl : `${origin}${pathOrUrl}`;
+  const headers = new Headers(init.headers || {});
+  if (cookie && !headers.has('Cookie')) headers.set('Cookie', cookie);
+  return fetch(url, { ...init, headers });
+}
 
 before(async () => {
   upstream = await startMockUpstream();
   const upstreamBase = `http://127.0.0.1:${upstream.address().port}`;
-  tempDir = await mkdtemp(join(tmpdir(), 'orvessa-test-'));
-  const catalogPath = join(tempDir, 'catalog.json');
-  await writeFile(catalogPath, JSON.stringify(buildCatalog(upstreamBase)));
-  const created = createApp({ catalogPath, publicDir: PUBLIC_DIR });
+  tempDir = await mkdtemp(join(tmpdir(), 'xstreamone-test-'));
+  catalogFixturePath = join(tempDir, 'catalog.json');
+  await writeFile(catalogFixturePath, JSON.stringify(buildCatalog(upstreamBase)));
+  const created = createApp({ catalogPath: catalogFixturePath, publicDir: PUBLIC_DIR });
   appCatalog = created.catalog;
   server = created.server;
   await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
   base = `http://127.0.0.1:${server.address().port}`;
+  sessionCookie = await openSession();
 });
 
 after(async () => {
@@ -292,7 +314,7 @@ after(async () => {
 });
 
 async function getJson(path, init) {
-  const res = await fetch(`${base}${path}`, init);
+  const res = await apiFetch(path, init);
   const body = await res.json();
   return { res, body };
 }
@@ -335,10 +357,11 @@ describe('catalogue API', () => {
     const { res, body } = await getJson('/api/v1/health');
     assert.equal(res.status, 200);
     assert.equal(body.ok, true);
-    assert.equal(body.name, 'Orvessa API');
+    assert.equal(body.name, 'XstreamOne API');
     assert.equal(body.movies, 6, 'source-less movie is dropped from the catalogue');
     assert.equal(typeof body.uptimeSec, 'number');
-    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(res.headers.get('access-control-allow-origin'), null, 'no CORS wildcard');
+    assert.match(res.headers.get('cache-control'), /^(private|no-store)/);
   });
 
   test('GET /api/v1/movies returns popular page with summary shape', async () => {
@@ -560,16 +583,17 @@ describe('catalogue API', () => {
 describe('playback endpoints', () => {
   test('stream proxies full file and forwards Range requests', async () => {
     upstreamState.range = null;
-    const full = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/stream?source=0`);
+    const full = await apiFetch(`/api/v1/movies/Alpha_Adventure.1940/stream?source=0`);
     assert.equal(full.status, 200);
     assert.equal(full.headers.get('content-type'), 'video/mp4');
     assert.equal(full.headers.get('accept-ranges'), 'bytes');
-    assert.equal(full.headers.get('access-control-allow-origin'), '*');
+    assert.equal(full.headers.get('access-control-allow-origin'), null);
+    assert.match(full.headers.get('cache-control'), /^private/);
     const fullBuf = Buffer.from(await full.arrayBuffer());
     assert.equal(fullBuf.length, VIDEO.length);
     assert.ok(fullBuf.equals(VIDEO));
 
-    const part = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/stream?source=0`, {
+    const part = await apiFetch(`/api/v1/movies/Alpha_Adventure.1940/stream?source=0`, {
       headers: { Range: 'bytes=1000-1999' },
     });
     assert.equal(part.status, 206);
@@ -582,7 +606,7 @@ describe('playback endpoints', () => {
   });
 
   test('stream follows upstream redirects and supports suffix ranges and HEAD', async () => {
-    const viaRedirect = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/stream?source=1`, {
+    const viaRedirect = await apiFetch(`/api/v1/movies/Alpha_Adventure.1940/stream?source=1`, {
       headers: { Range: 'bytes=299990-' },
     });
     assert.equal(viaRedirect.status, 206);
@@ -590,14 +614,14 @@ describe('playback endpoints', () => {
     assert.equal(tail.length, 10);
     assert.ok(tail.equals(VIDEO.subarray(299990)));
 
-    const suffix = await fetch(`${base}/api/v1/movies/beta-noir/stream`, {
+    const suffix = await apiFetch(`/api/v1/movies/beta-noir/stream`, {
       headers: { Range: 'bytes=-100' },
     });
     assert.equal(suffix.status, 206);
     assert.equal(suffix.headers.get('content-range'), `bytes ${VIDEO.length - 100}-${VIDEO.length - 1}/${VIDEO.length}`);
     assert.equal(Buffer.from(await suffix.arrayBuffer()).length, 100);
 
-    const head = await fetch(`${base}/api/v1/movies/beta-noir/stream`, { method: 'HEAD' });
+    const head = await apiFetch(`/api/v1/movies/beta-noir/stream`, { method: 'HEAD' });
     assert.equal(head.status, 200);
     assert.equal(head.headers.get('content-length'), String(VIDEO.length));
     assert.equal((await head.arrayBuffer()).byteLength, 0);
@@ -620,28 +644,28 @@ describe('playback endpoints', () => {
     assert.equal(broken.body.code, 'UPSTREAM_UNAVAILABLE');
     assert.ok(upstreamState.hits.fail >= 1);
 
-    const fallback = await fetch(`${base}/api/v1/movies/zeta-broken/stream?source=1`, { headers: { Range: 'bytes=0-9' } });
+    const fallback = await apiFetch(`/api/v1/movies/zeta-broken/stream?source=1`, { headers: { Range: 'bytes=0-9' } });
     assert.equal(fallback.status, 206);
     assert.equal(Buffer.from(await fallback.arrayBuffer()).length, 10);
   });
 
   test('poster returns upstream image, falls back to generated SVG art, and 404s', async () => {
-    const img = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/poster`);
+    const img = await apiFetch(`/api/v1/movies/Alpha_Adventure.1940/poster`);
     assert.equal(img.status, 200);
     assert.equal(img.headers.get('content-type'), 'image/jpeg');
     assert.ok(Buffer.from(await img.arrayBuffer()).equals(JPEG));
 
-    const fallback = await fetch(`${base}/api/v1/movies/beta-noir/poster`);
+    const fallback = await apiFetch(`/api/v1/movies/beta-noir/poster`);
     assert.equal(fallback.status, 200);
     assert.match(fallback.headers.get('content-type'), /^image\/svg\+xml/);
     const svg = await fallback.text();
     assert.match(svg, /^<svg /);
-    assert.match(svg, /ORVESSA/);
+    assert.match(svg, /XSTREAMONE/);
     assert.match(svg, /Beta Noir/);
     assert.match(svg, /1952/);
 
     // Cached fallback is served again without hitting the broken upstream URL.
-    const again = await fetch(`${base}/api/v1/movies/beta-noir/poster`);
+    const again = await apiFetch(`/api/v1/movies/beta-noir/poster`);
     assert.equal(again.status, 200);
     assert.match(await again.text(), /Beta Noir/);
 
@@ -651,17 +675,17 @@ describe('playback endpoints', () => {
 
   test('subtitles convert SRT to WebVTT and are cached', async () => {
     const before = upstreamState.hits.subtitle;
-    const res = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt`);
+    const res = await apiFetch(`/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-type'), 'text/vtt; charset=utf-8');
-    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(res.headers.get('access-control-allow-origin'), null);
     const vtt = await res.text();
     assert.match(vtt, /^WEBVTT\n\n/);
     assert.match(vtt, /00:00:01\.950 --> 00:00:04\.200/);
     assert.match(vtt, /00:01:02\.345 --> 00:01:05\.600/);
     assert.equal(upstreamState.hits.subtitle, before + 1);
 
-    const cached = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt`);
+    const cached = await apiFetch(`/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt`);
     assert.equal(cached.status, 200);
     assert.equal(await cached.text(), vtt);
     assert.equal(upstreamState.hits.subtitle, before + 1, 'second request served from cache');
@@ -688,8 +712,10 @@ describe('playback endpoints', () => {
     await writeFile(badCatalogPath, JSON.stringify(baseCatalog));
     const throwaway = createApp({ catalogPath: badCatalogPath, publicDir: PUBLIC_DIR });
     await new Promise((resolvePromise) => throwaway.server.listen(0, '127.0.0.1', resolvePromise));
+    const origin = `http://127.0.0.1:${throwaway.server.address().port}`;
     try {
-      const res = await fetch(`http://127.0.0.1:${throwaway.server.address().port}/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt`);
+      const cookie = await openSession(origin);
+      const res = await apiFetch('/api/v1/movies/Alpha_Adventure.1940/subtitles/0.vtt', {}, origin, cookie);
       const body = await res.json();
       assert.equal(res.status, 502);
       assert.equal(body.code, 'UPSTREAM_UNAVAILABLE');
@@ -703,48 +729,118 @@ describe('playback endpoints', () => {
    API surface, docs and errors
    -------------------------------------------------------------------------- */
 
+describe('API protection', () => {
+  test('HTML shell issues an HttpOnly SameSite=Strict session cookie (Secure behind HTTPS)', async () => {
+    const res = await fetch(`${base}/`);
+    assert.equal(res.status, 200);
+    const cookies = res.headers.getSetCookie();
+    const raw = cookies.find((c) => c.startsWith('xso_session=')) || '';
+    assert.ok(raw, 'session cookie issued');
+    assert.match(raw, /; HttpOnly/);
+    assert.match(raw, /; SameSite=Strict/);
+    assert.match(raw, /; Path=\//);
+    assert.ok(!/; Secure/.test(raw), 'no Secure flag on plain HTTP');
+    await res.arrayBuffer();
+
+    const https = await rawRequest('/', { headers: { 'X-Forwarded-Proto': 'https' } });
+    assert.match(String(https.headers['set-cookie']), /; Secure/);
+    assert.equal(https.headers['strict-transport-security'], 'max-age=31536000; includeSubDomains');
+  });
+
+  test('API refuses requests without the website session cookie', async () => {
+    for (const path of ['/api', '/api/v1/health', '/api/v1/home', '/api/v1/movies', '/api/v1/movies/Alpha_Adventure.1940/stream?source=0', '/api/v1/movies/Alpha_Adventure.1940/poster']) {
+      const res = await fetch(`${base}${path}`);
+      const body = await res.json();
+      assert.equal(res.status, 401, path);
+      assert.equal(body.code, 'SESSION_REQUIRED', path);
+      assert.equal(res.headers.get('access-control-allow-origin'), null, path);
+      assert.equal(res.headers.get('cache-control'), 'no-store', path);
+    }
+  });
+
+  test('forged or tampered session cookies are rejected', async () => {
+    for (const cookie of ['xso_session=1.bad', 'xso_session=not-a-token', 'xso_session=.', `xso_session=${sessionCookie.split('=')[1]}x`]) {
+      const res = await apiFetch('/api/v1/health', { headers: { Cookie: cookie } });
+      assert.equal(res.status, 401, cookie);
+      assert.equal((await res.json()).code, 'SESSION_REQUIRED', cookie);
+    }
+  });
+
+  test('cross-site requests and foreign origins are blocked even with a valid session', async () => {
+    const blocked = [
+      { 'Sec-Fetch-Site': 'cross-site' },
+      { 'Sec-Fetch-Site': 'same-site' },
+      { Origin: 'https://evil.example' },
+      { Origin: 'null' },
+      { Referer: 'https://evil.example/page' },
+    ];
+    for (const headers of blocked) {
+      const res = await apiFetch('/api/v1/health', { headers });
+      assert.equal(res.status, 403, JSON.stringify(headers));
+      assert.equal((await res.json()).code, 'CROSS_ORIGIN_BLOCKED', JSON.stringify(headers));
+    }
+    const same = await apiFetch('/api/v1/health', { headers: { 'Sec-Fetch-Site': 'same-origin', Origin: base, Referer: `${base}/movies` } });
+    assert.equal(same.status, 200);
+    assert.equal((await same.json()).ok, true);
+  });
+
+  test('API exposes no CORS headers, supports only GET/HEAD and has no public spec', async () => {
+    const health = await apiFetch('/api/v1/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get('access-control-allow-origin'), null);
+    assert.equal(health.headers.get('access-control-allow-methods'), null);
+    assert.equal(health.headers.get('cross-origin-resource-policy'), 'same-origin');
+    assert.equal(health.headers.get('x-frame-options'), 'DENY');
+
+    const post = await apiFetch(`/api/v1/movies`, { method: 'POST' });
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get('allow'), 'GET, HEAD');
+    assert.equal((await post.json()).code, 'METHOD_NOT_ALLOWED');
+
+    const options = await apiFetch(`/api/v1/movies`, { method: 'OPTIONS' });
+    assert.equal(options.status, 405);
+    assert.equal(options.headers.get('access-control-allow-origin'), null);
+    assert.equal((await options.json()).code, 'METHOD_NOT_ALLOWED');
+
+    const spec = await getJson('/api/v1/openapi.json');
+    assert.equal(spec.res.status, 404);
+    assert.equal(spec.body.code, 'NOT_FOUND');
+  });
+
+  test('per-IP rate limiting returns 429 with Retry-After', async () => {
+    const limited = createApp({ catalogPath: catalogFixturePath, publicDir: PUBLIC_DIR, rateLimits: { api: 2, media: 2 } });
+    await new Promise((resolvePromise) => limited.server.listen(0, '127.0.0.1', resolvePromise));
+    const origin = `http://127.0.0.1:${limited.server.address().port}`;
+    try {
+      const cookie = await openSession(origin);
+      assert.equal((await apiFetch('/api/v1/health', {}, origin, cookie)).status, 200);
+      assert.equal((await apiFetch('/api/v1/health', {}, origin, cookie)).status, 200);
+      const third = await apiFetch('/api/v1/health', {}, origin, cookie);
+      assert.equal(third.status, 429);
+      assert.equal((await third.json()).code, 'RATE_LIMITED');
+      assert.match(third.headers.get('retry-after'), /^\d+$/);
+      // Media requests use a separate bucket, so they still work.
+      assert.equal((await apiFetch('/api/v1/movies/Alpha_Adventure.1940/poster', {}, origin, cookie)).status, 200);
+    } finally {
+      await new Promise((resolvePromise) => limited.server.close(resolvePromise));
+    }
+  });
+});
+
 describe('API surface', () => {
-  test('GET /api lists the service entry points', async () => {
+  test('GET /api returns a private, minimal index', async () => {
     const { res, body } = await getJson('/api');
     assert.equal(res.status, 200);
-    assert.equal(body.name, 'Orvessa API');
-    assert.equal(body.docs, '/docs');
-    assert.match(body.openapi, /\/api\/v1\/openapi\.json$/);
-    assert.ok(body.endpoints.includes('/api/v1/movies'));
+    assert.deepEqual(body, { name: 'XstreamOne API', version: '1.0.0', private: true });
+    assert.equal(res.headers.get('cache-control'), 'no-store');
   });
 
-  test('GET /api/v1/openapi.json returns an OpenAPI 3.1 document', async () => {
-    const { res, body } = await getJson('/api/v1/openapi.json');
-    assert.equal(res.status, 200);
-    assert.equal(body.openapi, '3.1.0');
-    assert.equal(body.info.title, 'Orvessa API');
-    assert.ok(body.paths['/movies']);
-    assert.ok(body.paths['/movies/{id}/stream']);
-    assert.ok(body.paths['/movies/{id}/subtitles/{index}.vtt']);
-    assert.ok(body.paths['/search']);
-    assert.ok(body.servers[0].url.endsWith('/api/v1'));
-    assert.deepEqual(Object.keys(body.paths).length, 15);
-  });
-
-  test('unknown API routes return JSON 404, bad methods return 405, OPTIONS returns CORS preflight', async () => {
+  test('unknown API routes return JSON 404 and malformed ids return clean 400', async () => {
     const unknown = await getJson('/api/v1/nope');
     assert.equal(unknown.res.status, 404);
     assert.equal(unknown.body.code, 'NOT_FOUND');
 
-    const post = await fetch(`${base}/api/v1/movies`, { method: 'POST' });
-    assert.equal(post.status, 405);
-    assert.equal(post.headers.get('allow'), 'GET, HEAD, OPTIONS');
-    assert.equal((await post.json()).code, 'METHOD_NOT_ALLOWED');
-
-    const options = await fetch(`${base}/api/v1/movies`, { method: 'OPTIONS' });
-    assert.equal(options.status, 204);
-    assert.equal(options.headers.get('access-control-allow-origin'), '*');
-    assert.match(options.headers.get('access-control-allow-methods'), /GET/);
-    assert.match(options.headers.get('access-control-allow-headers'), /Range/);
-  });
-
-  test('malformed percent-encoding in an id returns a clean 400', async () => {
-    const res = await fetch(`${base}/api/v1/movies/%E0%A4%A`);
+    const res = await apiFetch(`/api/v1/movies/%E0%A4%A`);
     assert.equal(res.status, 400);
     assert.equal((await res.json()).code, 'BAD_REQUEST');
   });
@@ -752,7 +848,7 @@ describe('API surface', () => {
   test('JSON responses are gzip-compressed when accepted', async () => {
     const res = await new Promise((resolvePromise, reject) => {
       import('node:http').then(({ get }) => {
-        const req = get(`${base}/api/v1/home`, { headers: { 'Accept-Encoding': 'gzip' } }, (r) => {
+        const req = get(`${base}/api/v1/home`, { headers: { 'Accept-Encoding': 'gzip', Cookie: sessionCookie } }, (r) => {
           const chunks = [];
           r.on('data', (c) => chunks.push(c));
           r.on('end', () => resolvePromise({ headers: r.headers, body: Buffer.concat(chunks) }));
@@ -794,11 +890,22 @@ describe('web app & static files', () => {
     const res = await fetch(`${base}/`);
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /^text\/html/);
-    assert.match(res.headers.get('content-security-policy'), /default-src 'self'/);
+    const csp = res.headers.get('content-security-policy');
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /object-src 'none'/);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+    assert.equal(res.headers.get('referrer-policy'), 'same-origin');
+    assert.equal(res.headers.get('x-frame-options'), 'DENY');
+    assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin');
+    assert.equal(res.headers.get('cross-origin-opener-policy'), 'same-origin');
+    assert.match(res.headers.get('permissions-policy'), /camera=\(\)/);
+    assert.equal(res.headers.get('strict-transport-security'), null, 'no HSTS on plain HTTP');
+    assert.match(String(res.headers.get('set-cookie')), /^xso_session=/);
     const html = await res.text();
-    assert.match(html, /<title>Orvessa/);
+    assert.match(html, /<title>XstreamOne/);
+    assert.ok(!/\/docs|\/api\//.test(html), 'the public shell does not advertise the internal API');
+    assert.match(html, /<title>XstreamOne/);
     assert.match(html, /id="app"/);
     assert.match(html, /src="\/app\.js"/);
     assert.ok(!/https?:\/\/(?!archive\.org)/.test(html.replace(/xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')), 'no unexpected third-party origins in the shell');
@@ -823,7 +930,7 @@ describe('web app & static files', () => {
   });
 
   test('SPA routes fall back to index.html while missing assets 404', async () => {
-    for (const path of ['/movies', '/movies?genre=Film%20Noir', '/movie/his_girl_friday', '/watch/his_girl_friday', '/watchlist', '/docs', '/movie/unknown-id']) {
+    for (const path of ['/movies', '/movies?genre=Film%20Noir', '/movie/his_girl_friday', '/watch/his_girl_friday', '/watchlist', '/movie/unknown-id']) {
       const res = await fetch(`${base}${path}`);
       assert.equal(res.status, 200, path);
       assert.match(res.headers.get('content-type'), /^text\/html/, path);
@@ -839,7 +946,7 @@ describe('web app & static files', () => {
     for (const path of ['/..%2f..%2fpackage.json', '/%2e%2e/%2e%2e/package.json', '/..%2fserver%2fapp.mjs']) {
       const res = await rawRequest(path);
       assert.ok([403, 404].includes(res.status), `${path} → ${res.status}`);
-      assert.ok(!res.body.toString('utf8').includes('"orvessa"'), 'package.json is not leaked');
+      assert.ok(!res.body.toString('utf8').includes('"xstreamone"'), 'package.json is not leaked');
       assert.ok(!res.body.toString('utf8').includes('createApp'), 'server source is not leaked');
     }
   });
@@ -849,7 +956,7 @@ describe('web app & static files', () => {
     assert.equal(res.status, 200);
     assert.equal(res.headers['content-encoding'], 'gzip');
     const html = gunzipSync(res.body).toString('utf8');
-    assert.match(html, /Orvessa/);
+    assert.match(html, /XstreamOne/);
 
     const js = await rawRequest('/app.js', { headers: { 'Accept-Encoding': 'gzip' } });
     assert.equal(js.headers['content-encoding'], 'gzip');

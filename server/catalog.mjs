@@ -72,7 +72,7 @@ function buildPosterSvg(movie) {
   <g stroke="#ff453a" stroke-width="2" opacity="0.65">
     <line x1="64" y1="128" x2="238" y2="128"/>
   </g>
-  <text x="64" y="112" font-family="Arial, sans-serif" font-size="24" font-weight="800" fill="#ff453a" letter-spacing="6">ORVESSA</text>
+  <text x="64" y="112" font-family="Arial, sans-serif" font-size="24" font-weight="800" fill="#ff453a" letter-spacing="6">XSTREAMONE</text>
   <text x="1136" y="112" text-anchor="end" font-family="Arial, sans-serif" font-size="16" font-weight="700" fill="#ffffff" opacity="0.55" letter-spacing="4">OPEN CINEMA</text>
   ${text}
   <text x="64" y="596" font-family="Arial, sans-serif" font-size="30" font-weight="700" fill="#ff5a4f" letter-spacing="2">${esc(movie.year || '')}</text>

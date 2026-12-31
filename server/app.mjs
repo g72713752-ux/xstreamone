@@ -1,14 +1,17 @@
 import { createServer as createHttpServer } from 'node:http';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, resolve, extname, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
-import { buildOpenApi } from './openapi.mjs';
 
 const VERSION = '1.0.0';
-const UA = 'Orvessa/1.0 (+public-domain catalogue demo)';
+const UA = 'XstreamOne/1.0 (+public-domain catalogue demo)';
+const SESSION_COOKIE = 'xso_session';
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const RATE_WINDOW_MS = 60 * 1000;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -36,7 +39,7 @@ const MIME = {
 const CSP =
   "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; " +
   "style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; " +
-  "connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
+  "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
 
 function safeDecode(s) {
   try {
@@ -58,6 +61,7 @@ export function createApp(options = {}) {
     publicDir,
     fetchImpl = fetch,
     now = () => Date.now(),
+    rateLimits = {},
   } = options;
   if (!catalogPath) throw new Error('createApp requires catalogPath');
   if (!publicDir) throw new Error('createApp requires publicDir');
@@ -67,21 +71,117 @@ export function createApp(options = {}) {
   const posterCache = new Map();
   const vttCache = new Map();
   const startedAt = now();
+  const sessionSecret = randomBytes(32);
+  const apiRateLimit = Number.isFinite(rateLimits.api) ? rateLimits.api : 600;
+  const mediaRateLimit = Number.isFinite(rateLimits.media) ? rateLimits.media : 240;
+  const rateBuckets = new Map();
 
-  function baseHeaders(res, api = false) {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    if (api) res.setHeader('Access-Control-Allow-Origin', '*');
+  /* ---------- same-origin session & request checks ---------- */
+
+  function isSecureRequest(req) {
+    if (req.socket && req.socket.encrypted) return true;
+    return String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
   }
 
-  function sendJson(req, res, status, data, extra = {}, cache = 'public, max-age=30') {
+  function signSession(issuedAt) {
+    return createHmac('sha256', sessionSecret).update(`xso-session:${issuedAt}`).digest('base64url');
+  }
+
+  function sessionCookie(req) {
+    const issuedAt = now();
+    const token = `${issuedAt}.${signSession(issuedAt)}`;
+    const secure = isSecureRequest(req) ? '; Secure' : '';
+    return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secure}`;
+  }
+
+  function readCookie(req, name) {
+    const raw = req.headers.cookie;
+    if (!raw) return null;
+    for (const part of String(raw).split(';')) {
+      const idx = part.indexOf('=');
+      if (idx < 0) continue;
+      if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim();
+    }
+    return null;
+  }
+
+  function hasValidSession(req) {
+    const value = readCookie(req, SESSION_COOKIE);
+    if (!value) return false;
+    const dot = value.indexOf('.');
+    if (dot <= 0) return false;
+    const issuedAt = Number(value.slice(0, dot));
+    const signature = value.slice(dot + 1);
+    if (!Number.isFinite(issuedAt) || issuedAt > now() + 60_000 || now() - issuedAt > SESSION_TTL_MS) return false;
+    const expected = Buffer.from(signSession(issuedAt));
+    const actual = Buffer.from(signature);
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  }
+
+  // The API exists only for this website's own pages. Reject anything a browser
+  // marks as cross-site / same-site (another origin or subdomain), plus any
+  // mismatched Origin or Referer header.
+  function isSameOriginRequest(req) {
+    const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    if (site && site !== 'same-origin' && site !== 'none') return false;
+    const host = String(req.headers.host || '').toLowerCase();
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      if (origin === 'null') return false;
+      try {
+        if (new URL(String(origin)).host.toLowerCase() !== host) return false;
+      } catch {
+        return false;
+      }
+    }
+    const referer = req.headers.referer;
+    if (referer !== undefined) {
+      try {
+        if (new URL(String(referer)).host.toLowerCase() !== host) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function takeRateLimit(req, kind, limit) {
+    if (!limit || limit <= 0) return { ok: true };
+    const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
+    const key = `${kind}:${ip}`;
+    const t = now();
+    let bucket = rateBuckets.get(key);
+    if (!bucket || t - bucket.start >= RATE_WINDOW_MS) {
+      bucket = { start: t, count: 0 };
+      rateBuckets.set(key, bucket);
+      if (rateBuckets.size > 5000) rateBuckets.delete(rateBuckets.keys().next().value);
+    }
+    bucket.count += 1;
+    if (bucket.count > limit) {
+      const retryAfter = Math.max(1, Math.ceil((bucket.start + RATE_WINDOW_MS - t) / 1000));
+      return { ok: false, retryAfter };
+    }
+    return { ok: true };
+  }
+
+  function baseHeaders(res, req) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('X-XSS-Protection', '0');
+    if (req && isSecureRequest(req)) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+  }
+
+  function sendJson(req, res, status, data, extra = {}, cache = 'private, max-age=30') {
     let body = Buffer.from(JSON.stringify(data));
     const headers = {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': cache,
-      'Access-Control-Allow-Origin': '*',
       ...extra,
     };
     if (req.method !== 'HEAD' && body.length > 1024 && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
@@ -98,13 +198,11 @@ export function createApp(options = {}) {
     sendJson(req, res, status, { error: message, code }, extraHeaders, 'no-store');
   }
 
-  function sendBuffer(req, res, status, buf, type, cache, extra = {}) {
+  function sendBuffer(req, res, status, buf, type, cache) {
     res.writeHead(status, {
       'Content-Type': type,
       'Content-Length': buf.length,
       'Cache-Control': cache,
-      'Access-Control-Allow-Origin': '*',
-      ...extra,
     });
     res.end(req.method === 'HEAD' ? undefined : buf);
   }
@@ -142,7 +240,7 @@ export function createApp(options = {}) {
       posterCache.set(id, cached);
       if (posterCache.size > 500) posterCache.delete(posterCache.keys().next().value);
     }
-    const cache = cached.fallback ? 'public, max-age=300' : 'public, max-age=86400';
+    const cache = cached.fallback ? 'private, max-age=300' : 'private, max-age=86400';
     sendBuffer(req, res, 200, cached.buf, cached.type, cache);
   }
 
@@ -187,9 +285,7 @@ export function createApp(options = {}) {
     const out = {
       'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'public, max-age=3600',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length',
+      'Cache-Control': 'private, max-age=3600',
     };
     for (const name of ['content-length', 'content-range', 'last-modified', 'etag']) {
       const value = upstream.headers.get(name);
@@ -232,37 +328,40 @@ export function createApp(options = {}) {
       }
     }
     const buf = Buffer.from(text, 'utf8');
-    sendBuffer(req, res, 200, buf, 'text/vtt; charset=utf-8', 'public, max-age=86400');
+    sendBuffer(req, res, 200, buf, 'text/vtt; charset=utf-8', 'private, max-age=86400');
   }
 
   async function handleApi(req, res, url) {
-    baseHeaders(res, true);
+    baseHeaders(res, req);
     const method = req.method || 'GET';
-    if (method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-        'Access-Control-Allow-Headers': 'Range, Content-Type',
-        'Access-Control-Max-Age': '86400',
-      });
-      return res.end();
-    }
-    if (method !== 'GET' && method !== 'HEAD') {
-      return sendError(req, res, 405, 'Method not allowed', 'METHOD_NOT_ALLOWED', { Allow: 'GET, HEAD, OPTIONS' });
-    }
-
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
     const sp = url.searchParams;
 
+    // The API is private to the website: it is not a public API service.
+    // Requests must come from a page on this origin that holds a server-signed,
+    // HttpOnly, SameSite=Strict session cookie issued with the HTML shell.
+    if (!isSameOriginRequest(req)) {
+      return sendError(req, res, 403, 'Cross-origin requests are not allowed', 'CROSS_ORIGIN_BLOCKED');
+    }
+    if (!hasValidSession(req)) {
+      return sendError(req, res, 401, 'Open the XstreamOne website to use its API', 'SESSION_REQUIRED');
+    }
+    if (method !== 'GET' && method !== 'HEAD') {
+      return sendError(req, res, 405, 'Method not allowed', 'METHOD_NOT_ALLOWED', { Allow: 'GET, HEAD' });
+    }
+
+    const isMedia = /^\/api\/v1\/movies\/[^/]+\/(stream|poster|subtitles\/\d+\.vtt)$/.test(pathname);
+    const rate = takeRateLimit(req, isMedia ? 'media' : 'api', isMedia ? mediaRateLimit : apiRateLimit);
+    if (!rate.ok) {
+      return sendError(req, res, 429, 'Too many requests', 'RATE_LIMITED', { 'Retry-After': String(rate.retryAfter) });
+    }
+
     if (pathname === '/api') {
-      const origin = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || 'localhost'}`;
       return sendJson(req, res, 200, {
-        name: 'Orvessa API',
+        name: 'XstreamOne API',
         version: VERSION,
-        docs: '/docs',
-        openapi: `${origin}/api/v1/openapi.json`,
-        endpoints: ['/api/v1/health', '/api/v1/home', '/api/v1/movies', '/api/v1/movies/:id', '/api/v1/genres', '/api/v1/years', '/api/v1/collections', '/api/v1/stats'],
-      });
+        private: true,
+      }, {}, 'no-store');
     }
     if (!pathname.startsWith('/api/')) {
       return sendError(req, res, 404, 'Not found', 'NOT_FOUND');
@@ -308,7 +407,7 @@ export function createApp(options = {}) {
     if (pathname === '/api/v1/health') {
       return sendJson(req, res, 200, {
         ok: true,
-        name: 'Orvessa API',
+        name: 'XstreamOne API',
         version: VERSION,
         movies: catalog.movies.length,
         uptimeSec: Math.floor((now() - startedAt) / 1000),
@@ -347,11 +446,6 @@ export function createApp(options = {}) {
     if (pathname === '/api/v1/stats') {
       return sendJson(req, res, 200, catalog.stats());
     }
-    if (pathname === '/api/v1/openapi.json') {
-      const origin = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || 'localhost'}`;
-      const doc = buildOpenApi(origin);
-      return sendJson(req, res, 200, doc, {}, 'public, max-age=300');
-    }
     return sendError(req, res, 404, `Unknown API route: ${pathname}`, 'NOT_FOUND');
   }
 
@@ -382,7 +476,7 @@ export function createApp(options = {}) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         return res.end('Not found');
       }
-      // SPA fallback for client-side routes (/movies, /movie/:id, /watch/:id, /docs…)
+      // SPA fallback for client-side routes (/movies, /movie/:id, /watch/:id…)
       servedPath = join(publicRoot, 'index.html');
       try {
         body = await readFile(servedPath);
@@ -401,12 +495,11 @@ export function createApp(options = {}) {
         ? 'public, max-age=31536000, immutable'
         : 'public, max-age=300';
 
+    baseHeaders(res, req);
     res.setHeader('Content-Security-Policy', CSP);
     res.setHeader('Content-Type', type);
     res.setHeader('Cache-Control', cache);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    if (isHtml) res.setHeader('Set-Cookie', sessionCookie(req));
 
     const compressible = isHtml || ext === '.css' || ext === '.js' || ext === '.svg' || ext === '.json';
     if (compressible && /\bgzip\b/.test(String(req.headers['accept-encoding'] || '')) && body.length > 512) {
@@ -430,7 +523,7 @@ export function createApp(options = {}) {
       }
       return await serveStatic(req, res, url);
     } catch (err) {
-      console.error('[orvessa] request failed:', err);
+      console.error('[xstreamone] request failed:', err);
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Internal server error', code: 'INTERNAL_ERROR' }));

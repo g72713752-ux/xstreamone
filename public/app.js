@@ -1,4 +1,4 @@
-// Orvessa single-page application — router, views and interactions.
+// XstreamOne single-page application — router, views and interactions.
 import {
   esc,
   icon,
@@ -8,7 +8,6 @@ import {
   fmtSize,
   fmtCount,
   fmtDate,
-  API,
   migrateLegacyStorage,
   getWatchlist,
   setWatchlist,
@@ -52,7 +51,7 @@ function runCleanups() {
     try {
       fn();
     } catch (err) {
-      console.error('[orvessa] cleanup failed', err);
+      console.error('[xstreamone] cleanup failed', err);
     }
   }
 }
@@ -73,7 +72,6 @@ function setActiveNav(path) {
     key = sp.get('sort') === 'newest' && !sp.get('q') && !sp.get('genre') ? 'new' : 'movies';
   } else if (path.startsWith('/movie/') || path.startsWith('/watch/')) key = 'movies';
   else if (path === '/watchlist') key = 'watchlist';
-  else if (path === '/docs') key = 'docs';
   document.querySelectorAll('[data-nav]').forEach((el) => {
     const on = el.dataset.nav === key;
     el.classList.toggle('active', on);
@@ -155,7 +153,6 @@ async function renderRoute({ scroll = true } = {}) {
   if (parts[0] === 'movie' && parts.length === 2) return renderDetail(seq, parts[1]);
   if (parts[0] === 'watch' && parts.length === 2) return renderWatch(seq, parts[1]);
   if (path === '/watchlist') return renderWatchlist(seq);
-  if (path === '/docs') return renderDocs(seq);
   return renderNotFound(seq);
 }
 
@@ -211,7 +208,7 @@ function toggleSaved(id) {
     syncSavedUI(id);
     updateWatchlistBadge();
     toast(`Removed “${truncate(existing.title || 'Film', 30)}” from My List`, '', 'trash');
-    document.dispatchEvent(new CustomEvent('orvessa:saved', { detail: { id, saved: false } }));
+    document.dispatchEvent(new CustomEvent('xstreamone:saved', { detail: { id, saved: false } }));
     return;
   }
   const progress = getProgress(id);
@@ -226,7 +223,7 @@ function toggleSaved(id) {
   syncSavedUI(id);
   updateWatchlistBadge();
   toast(`Added “${truncate(summary.title, 30)}” to My List`, 'gold', 'bookmark-fill');
-  document.dispatchEvent(new CustomEvent('orvessa:saved', { detail: { id, saved: true } }));
+  document.dispatchEvent(new CustomEvent('xstreamone:saved', { detail: { id, saved: true } }));
 }
 
 function errorView(message) {
@@ -243,7 +240,7 @@ function errorView(message) {
 
 function renderNotFound(seq) {
   if (seq !== routeSeq) return;
-  setTitle('Page not found — Orvessa');
+  setTitle('Page not found — XstreamOne');
   app.innerHTML = `<div class="container notfound">
     <div class="notfound-code">404</div>
     <h1>This scene is missing</h1>
@@ -319,7 +316,7 @@ function railSectionHtml({ id, kicker, title, subtitle, href = null, linkLabel =
    ========================================================================== */
 
 async function renderHome(seq) {
-  setTitle('Orvessa — Open cinema, beautifully streamed');
+  setTitle('XstreamOne — Open cinema, beautifully streamed');
   app.innerHTML = `<div class="home-skeleton">
     <div class="sk sk-hero"></div>
     <div class="sk-line-row"><div class="sk sk-line" style="width:180px;height:22px"></div></div>
@@ -388,7 +385,7 @@ async function renderHome(seq) {
         id: 'rail-top10',
         kicker: 'Everyone is watching',
         title: 'Top 10 Today',
-        subtitle: 'The most-watched films on Orvessa right now',
+        subtitle: 'The most-watched films on XstreamOne right now',
         items: c.items.slice(0, 10),
         ranked: true,
       }));
@@ -409,7 +406,6 @@ async function renderHome(seq) {
       ${continueRail}
       ${genreStrip}
       ${rows.join('')}
-      ${apiBandHtml()}
     </div>`;
 
   updateWatchlistBadge();
@@ -518,29 +514,6 @@ function initHero(featured) {
   paint(0);
 }
 
-function apiBandHtml() {
-  const base = `${location.origin}${API}`;
-  return `<section class="api-band" aria-labelledby="api-heading">
-    <div class="api-band-inner">
-      <div>
-        <div class="eyebrow">Built for developers</div>
-        <h2 id="api-heading">One catalogue.<br>A real REST API.</h2>
-        <p>Every film, genre, stream and subtitle on Orvessa is served by the same open JSON API. No keys, no rate limits — query it, build on it, remix it.</p>
-        <div style="display:flex;gap:10px;flex-wrap:wrap">
-          <a class="btn btn-play" href="/docs" data-link>${icon('code')} Explore the API</a>
-          <a class="btn btn-ghost" href="/api/v1/openapi.json" target="_blank" rel="noopener">${icon('external')} OpenAPI spec</a>
-        </div>
-      </div>
-      <pre class="code-block" aria-label="Example API request"><span class="c-dim"># Trending film noir, highest rated first</span>
-BASE=<span class="c-str">${esc(base)}</span>
-curl <span class="c-str">"$BASE/movies?genre=Film%20Noir&amp;sort=rating"</span>
-
-<span class="c-dim"># → { "total": 17, "sort": "rating",</span>
-<span class="c-dim">#     "items": [ { "title": "The Stranger", … } ] }</span></pre>
-    </div>
-  </section>`;
-}
-
 /* ==========================================================================
    Browse
    ========================================================================== */
@@ -591,7 +564,7 @@ function runtimeLabel(value) {
 }
 
 async function renderBrowse(seq) {
-  setTitle('Browse movies — Orvessa');
+  setTitle('Browse movies — XstreamOne');
   app.innerHTML = browseSkeleton();
 
   const [genres, years] = await Promise.all([getGenres().catch(() => []), getYears().catch(() => [])]);
@@ -723,7 +696,7 @@ async function renderBrowse(seq) {
     }
     titleEl.textContent = title;
     subEl.textContent = sub;
-    setTitle(`${title} — Orvessa`);
+    setTitle(`${title} — XstreamOne`);
   }
 
   function renderChrome(cur, total) {
@@ -931,7 +904,7 @@ function factsHtml(movie) {
 }
 
 async function renderDetail(seq, id) {
-  setTitle('Film details — Orvessa');
+  setTitle('Film details — XstreamOne');
   app.innerHTML = detailSkeleton();
 
   let movie;
@@ -949,7 +922,7 @@ async function renderDetail(seq, id) {
   if (seq !== routeSeq) return;
 
   cacheMovies([movie, ...(movie.related || [])]);
-  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Orvessa`);
+  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — XstreamOne`);
 
   const eid = encodeURIComponent(movie.id);
   const saved = isSavedId(movie.id);
@@ -1031,7 +1004,7 @@ async function renderDetail(seq, id) {
    ========================================================================== */
 
 async function renderWatch(seq, id) {
-  setTitle('Watching — Orvessa');
+  setTitle('Watching — XstreamOne');
   app.innerHTML = `<div class="watch-page">
     <div class="sk" style="aspect-ratio:16/9;border-radius:18px;max-height:calc(100vh - 170px)"></div>
     <div class="sk sk-line w40" style="margin-top:30px;height:40px"></div>
@@ -1056,7 +1029,7 @@ async function renderWatch(seq, id) {
   const related = (movie.related || []).slice(0, 10);
   movie.related = related;
   cacheMovies([movie, ...related]);
-  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Orvessa`);
+  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — XstreamOne`);
 
   const eid = encodeURIComponent(movie.id);
   const saved = isSavedId(movie.id);
@@ -1181,7 +1154,7 @@ async function renderWatch(seq, id) {
    ========================================================================== */
 
 function renderWatchlist(seq) {
-  setTitle('My List — Orvessa');
+  setTitle('My List — XstreamOne');
 
   function draw() {
     if (seq !== routeSeq) return;
@@ -1220,194 +1193,8 @@ function renderWatchlist(seq) {
   const onSaved = (e) => {
     if (e.detail && e.detail.saved === false) draw();
   };
-  document.addEventListener('orvessa:saved', onSaved);
-  addCleanup(() => document.removeEventListener('orvessa:saved', onSaved));
-}
-
-/* ==========================================================================
-   API docs
-   ========================================================================== */
-
-const DOC_ENDPOINTS = [
-  { path: '/health', desc: 'Liveness probe with the catalogue size and process uptime.', params: [], try: '/health' },
-  { path: '/home', desc: 'Everything the home page needs in one call: featured films, curated collections, top genres and stats.', params: [], try: '/home' },
-  { path: '/movies', desc: 'List, search and filter the catalogue — the workhorse endpoint. Returns paginated summaries.', params: ['q', 'genre', 'decade', 'year', 'minRating', 'maxRuntime', 'sort', 'page', 'limit'], try: '/movies?sort=rating&limit=3' },
-  { path: '/movies/{id}', desc: 'Full details for one film: synopsis, facts, stream sources, subtitle tracks and related titles.', params: ['id'], try: '/movies/his_girl_friday' },
-  { path: '/movies/{id}/related', desc: 'Recommendations scored by shared genre, director and era.', params: ['id', 'limit'], try: '/movies/his_girl_friday/related?limit=3' },
-  { path: '/movies/{id}/stream', desc: 'Same-origin video proxy for a source, with full HTTP Range support (206 partial content). Forward the Range header to seek.', params: ['source (0-based)'], example: '/movies/his_girl_friday/stream?source=0', openLabel: 'stream' },
-  { path: '/movies/{id}/poster', desc: 'Poster artwork — the archive still when available, otherwise generated SVG key art.', params: ['id'], example: '/movies/his_girl_friday/poster', openLabel: 'poster' },
-  { path: '/movies/{id}/subtitles/{index}.vtt', desc: 'Subtitle track converted to WebVTT on the fly from the archive’s SRT/VTT source.', params: ['index (0-based)'], example: '/movies/his_girl_friday/subtitles/0.vtt', openLabel: 'subtitles' },
-  { path: '/search', desc: 'Shortcut for full-text search. Returns HTTP 400 when q is missing.', params: ['q (required)', 'page', 'limit'], try: '/search?q=chaplin' },
-  { path: '/genres', desc: 'Every genre with its title count, most common first.', params: [], try: '/genres' },
-  { path: '/years', desc: 'Release years that exist in the catalogue, with counts (newest first).', params: [], try: '/years' },
-  { path: '/collections', desc: 'Curated shelves: trending, top rated, newest, film noir, sci-fi, horror, animation, westerns, silent era and more.', params: [], try: '/collections' },
-  { path: '/random', desc: 'One random film — handy for “surprise me” buttons.', params: [], try: '/random' },
-  { path: '/stats', desc: 'Catalogue totals and the public-domain / Creative Commons licence breakdown.', params: [], try: '/stats' },
-  { path: '/openapi.json', desc: 'Machine-readable OpenAPI 3.1 description of the whole API.', params: [], try: '/openapi.json' },
-];
-
-function endpointCardHtml(ep) {
-  const params = (ep.params || []).map((p) => `<span class="param">${esc(p)}</span>`).join('');
-  const actions = ep.try
-    ? `<button type="button" class="try-btn" data-try="${esc(ep.try)}">${icon('play')} Try it</button>
-       <a class="try-btn" style="background:transparent;border-color:var(--line);color:var(--muted)" href="${esc(API + ep.try)}" target="_blank" rel="noopener">${icon('external')} Open</a>`
-    : `<a class="try-btn" href="${esc(API + ep.example)}" target="_blank" rel="noopener">${icon('external')} Open ${esc(ep.openLabel || 'file')}</a>`;
-  return `<article class="endpoint-card">
-    <div class="endpoint-head"><span class="method">GET</span><span class="endpoint-path">/api/v1${esc(ep.path)}</span></div>
-    <div class="endpoint-body">
-      <p class="endpoint-desc">${esc(ep.desc)}</p>
-      ${params ? `<div class="endpoint-params">${params}</div>` : ''}
-      <div class="endpoint-actions">${actions}</div>
-      ${ep.try ? '<pre class="response-box" aria-live="polite"></pre>' : ''}
-    </div>
-  </article>`;
-}
-
-async function renderDocs(seq) {
-  setTitle('API documentation — Orvessa');
-  let stats = null;
-  try {
-    stats = await apiGet('/stats');
-  } catch {
-    // Stats are decorative here; docs still render without them.
-  }
-  if (seq !== routeSeq) return;
-
-  const origin = location.origin;
-  const base = `${origin}${API}`;
-
-  const curl = `# 1. Find something to watch
-curl -s "${base}/movies?genre=Film%20Noir&sort=rating&limit=3"
-
-# 2. Inspect one film (sources, subtitles, related)
-curl -s "${base}/movies/his_girl_friday"
-
-# 3. Stream it — Range requests are supported
-curl -r 0-1048575 -o clip.mp4 "${base}/movies/his_girl_friday/stream?source=0"`;
-
-  const js = `const res = await fetch("${base}/movies?genre=Film%20Noir&sort=rating&limit=3");
-const { items, total } = await res.json();
-
-console.log(\`\${total} films found\`);
-for (const movie of items) {
-  console.log(movie.year, movie.title, "→", movie.poster);
-}`;
-
-  const embed = `<video controls playsinline preload="metadata"
-  src="${base}/movies/his_girl_friday/stream?source=0">
-  <track kind="subtitles" srclang="en" label="English" default
-    src="${base}/movies/his_girl_friday/subtitles/0.vtt">
-</video>`;
-
-  const shape = `{
-  "page": 1,
-  "limit": 24,
-  "total": 240,
-  "totalPages": 10,
-  "hasMore": true,
-  "sort": "popular",
-  "items": [
-    {
-      "id": "his_girl_friday",
-      "title": "His Girl Friday",
-      "year": 1940,
-      "genres": ["Comedy", "Romance"],
-      "runtime": 5504,          // seconds
-      "rating": 4.3,            // out of 5
-      "downloads": 1339523,
-      "poster": "/api/v1/movies/his_girl_friday/poster",
-      "sourceCount": 2,
-      "hasSubtitles": true,
-      "license": "Public Domain"
-    }
-  ]
-}`;
-
-  app.innerHTML = `<div class="page"><div class="container">
-    <div class="docs-hero">
-      <div class="eyebrow">Developers</div>
-      <h1 class="page-title">Orvessa API</h1>
-      <p class="page-sub">A free, keyless JSON API for every film on Orvessa. This site runs entirely on these endpoints — browse the catalogue, pull metadata, proxy streams with Range requests and load subtitles as WebVTT.</p>
-      <div class="docs-base">
-        <span class="pill gold">BASE URL</span>
-        <code id="docs-base-url">${esc(base)}</code>
-        <button type="button" class="try-btn" data-copy-base>${icon('copy')} Copy</button>
-        <a class="try-btn" href="/api/v1/openapi.json" target="_blank" rel="noopener">${icon('external')} OpenAPI 3.1</a>
-      </div>
-      ${stats ? `<div class="section-kicker" style="margin:2px 0 10px">Live catalogue</div><div class="docs-stats">
-        <div class="docs-stat"><strong>${stats.movies}</strong><span>films</span></div>
-        <div class="docs-stat"><strong>${stats.sources}</strong><span>stream sources</span></div>
-        <div class="docs-stat"><strong>${stats.genres}</strong><span>genres</span></div>
-        <div class="docs-stat"><strong>${stats.subtitled}</strong><span>subtitled films</span></div>
-        <div class="docs-stat"><strong>${esc(stats.yearsSpanned)}</strong><span>years spanned</span></div>
-        <div class="docs-stat"><strong>${Math.round((stats.totalRuntimeMinutes || 0) / 60)}h</strong><span>of cinema</span></div>
-      </div>` : ''}
-    </div>
-
-    <div class="docs-grid">${DOC_ENDPOINTS.map(endpointCardHtml).join('')}</div>
-
-    <section class="docs-section">
-      <h2>Quick start</h2>
-      <p class="docs-note">No authentication, no API keys, no rate limits. Responses are JSON (gzip when supported) and every endpoint sends <code>Access-Control-Allow-Origin: *</code>, so you can call it from any origin. Click <strong>Try it</strong> on any endpoint above to run a live request from this page.</p>
-      <pre class="code-block">${esc(curl)}</pre>
-    </section>
-
-    <section class="docs-section">
-      <h2>Query it from JavaScript</h2>
-      <p class="docs-note">The API is just fetch calls. Paginate with <code>page</code> and <code>limit</code> (max 60), and read <code>hasMore</code> to know when to stop.</p>
-      <pre class="code-block">${esc(js)}</pre>
-    </section>
-
-    <section class="docs-section">
-      <h2>Play a film in your own app</h2>
-      <p class="docs-note">Point a <code>&lt;video&gt;</code> element at a stream route. The proxy forwards <code>Range</code> requests to the Internet Archive, so seeking works out of the box. Swap <code>his_girl_friday</code> for any id from <code>/movies</code>, and use the subtitle <code>url</code> values from the movie detail endpoint as WebVTT tracks.</p>
-      <pre class="code-block">${esc(embed)}</pre>
-    </section>
-
-    <section class="docs-section">
-      <h2>Response shape</h2>
-      <p class="docs-note">List endpoints return summaries; <code>/movies/&#123;id&#125;</code> adds <code>synopsis</code>, <code>director</code>, <code>sources</code> (with <code>streamUrl</code>), <code>subtitles</code> (with WebVTT <code>url</code>), <code>license</code>, <code>sourceUrl</code> and <code>related</code>. Errors look like <code>&#123; "error": "Movie not found", "code": "MOVIE_NOT_FOUND" &#125;</code>.</p>
-      <pre class="code-block">${esc(shape)}</pre>
-    </section>
-  </div></div>`;
-
-  const pageEl = app.querySelector('.page');
-  pageEl.addEventListener('click', async (e) => {
-    const copy = e.target.closest('[data-copy-base]');
-    if (copy) {
-      copyText(base, 'Base URL copied to clipboard');
-      return;
-    }
-    const btn = e.target.closest('[data-try]');
-    if (!btn || btn.disabled) return;
-    const endpoint = btn.dataset.try;
-    const card = btn.closest('.endpoint-card');
-    const box = card ? card.querySelector('.response-box') : null;
-    if (!box) return;
-    const original = btn.innerHTML;
-    btn.disabled = true;
-    btn.innerHTML = `${icon('replay')} Running…`;
-    box.classList.add('show');
-    box.textContent = `GET ${base}${endpoint}\n\n…`;
-    const started = performance.now();
-    try {
-      const res = await fetch(`${base}${endpoint}`, { headers: { Accept: 'application/json' } });
-      const text = await res.text();
-      const ms = Math.round(performance.now() - started);
-      let pretty = text;
-      try {
-        pretty = JSON.stringify(JSON.parse(text), null, 2);
-      } catch {
-        // Keep raw text when it isn't JSON.
-      }
-      if (pretty.length > 6000) pretty = `${pretty.slice(0, 6000)}\n… (truncated)`;
-      box.textContent = `HTTP ${res.status} · ${ms} ms\n\n${pretty}`;
-    } catch (err) {
-      box.textContent = `Request failed: ${err.message}`;
-    }
-    btn.disabled = false;
-    btn.innerHTML = original;
-  });
+  document.addEventListener('xstreamone:saved', onSaved);
+  addCleanup(() => document.removeEventListener('xstreamone:saved', onSaved));
 }
 
 /* ==========================================================================

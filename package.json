@@ -1,7 +1,7 @@
 {
-  "name": "orvessa",
+  "name": "xstreamone",
   "version": "1.0.0",
-  "description": "Orvessa — open cinema, beautifully streamed. A zero-dependency movie discovery & streaming app with a public-domain film catalogue, REST API and custom in-app player.",
+  "description": "XstreamOne — open cinema, beautifully streamed. A zero-dependency movie discovery & streaming app with a public-domain film catalogue and custom in-app player.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -14,14 +14,14 @@
     "node": ">=20"
   },
   "license": "MIT",
-  "author": "Orvessa contributors",
-  "homepage": "https://github.com/g72713752-ux/orvessa#readme",
+  "author": "XstreamOne contributors",
+  "homepage": "https://github.com/g72713752-ux/xstreamone#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/g72713752-ux/orvessa.git"
+    "url": "git+https://github.com/g72713752-ux/xstreamone.git"
   },
   "bugs": {
-    "url": "https://github.com/g72713752-ux/orvessa/issues"
+    "url": "https://github.com/g72713752-ux/xstreamone/issues"
   },
   "keywords": [
     "movies",
@@ -29,9 +29,9 @@
     "public-domain",
     "creative-commons",
     "internet-archive",
-    "rest-api",
-    "openapi",
     "video-player",
-    "zero-dependencies"
+    "zero-dependencies",
+    "same-origin",
+    "rate-limiting"
   ]
 }
