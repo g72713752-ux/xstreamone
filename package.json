@@ -1,7 +1,7 @@
 {
-  "name": "kuvio",
+  "name": "orvessa",
   "version": "1.0.0",
-  "description": "Kuvio — open cinema, beautifully streamed. A zero-dependency movie discovery & streaming app with a public-domain film catalogue, REST API and custom in-app player.",
+  "description": "Orvessa — open cinema, beautifully streamed. A zero-dependency movie discovery & streaming app with a public-domain film catalogue, REST API and custom in-app player.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -14,14 +14,14 @@
     "node": ">=20"
   },
   "license": "MIT",
-  "author": "Kuvio contributors",
-  "homepage": "https://github.com/g72713752-ux/kuvio#readme",
+  "author": "Orvessa contributors",
+  "homepage": "https://github.com/g72713752-ux/orvessa#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/g72713752-ux/kuvio.git"
+    "url": "git+https://github.com/g72713752-ux/orvessa.git"
   },
   "bugs": {
-    "url": "https://github.com/g72713752-ux/kuvio/issues"
+    "url": "https://github.com/g72713752-ux/orvessa/issues"
   },
   "keywords": [
     "movies",

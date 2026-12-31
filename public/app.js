@@ -1,4 +1,4 @@
-// Kuvio single-page application — router, views and interactions.
+// Orvessa single-page application — router, views and interactions.
 import {
   esc,
   icon,
@@ -52,7 +52,7 @@ function runCleanups() {
     try {
       fn();
     } catch (err) {
-      console.error('[kuvio] cleanup failed', err);
+      console.error('[orvessa] cleanup failed', err);
     }
   }
 }
@@ -211,7 +211,7 @@ function toggleSaved(id) {
     syncSavedUI(id);
     updateWatchlistBadge();
     toast(`Removed “${truncate(existing.title || 'Film', 30)}” from My List`, '', 'trash');
-    document.dispatchEvent(new CustomEvent('kuvio:saved', { detail: { id, saved: false } }));
+    document.dispatchEvent(new CustomEvent('orvessa:saved', { detail: { id, saved: false } }));
     return;
   }
   const progress = getProgress(id);
@@ -226,7 +226,7 @@ function toggleSaved(id) {
   syncSavedUI(id);
   updateWatchlistBadge();
   toast(`Added “${truncate(summary.title, 30)}” to My List`, 'gold', 'bookmark-fill');
-  document.dispatchEvent(new CustomEvent('kuvio:saved', { detail: { id, saved: true } }));
+  document.dispatchEvent(new CustomEvent('orvessa:saved', { detail: { id, saved: true } }));
 }
 
 function errorView(message) {
@@ -243,7 +243,7 @@ function errorView(message) {
 
 function renderNotFound(seq) {
   if (seq !== routeSeq) return;
-  setTitle('Page not found — Kuvio');
+  setTitle('Page not found — Orvessa');
   app.innerHTML = `<div class="container notfound">
     <div class="notfound-code">404</div>
     <h1>This scene is missing</h1>
@@ -319,7 +319,7 @@ function railSectionHtml({ id, kicker, title, subtitle, href = null, linkLabel =
    ========================================================================== */
 
 async function renderHome(seq) {
-  setTitle('Kuvio — Open cinema, beautifully streamed');
+  setTitle('Orvessa — Open cinema, beautifully streamed');
   app.innerHTML = `<div class="home-skeleton">
     <div class="sk sk-hero"></div>
     <div class="sk-line-row"><div class="sk sk-line" style="width:180px;height:22px"></div></div>
@@ -388,7 +388,7 @@ async function renderHome(seq) {
         id: 'rail-top10',
         kicker: 'Everyone is watching',
         title: 'Top 10 Today',
-        subtitle: 'The most-watched films on Kuvio right now',
+        subtitle: 'The most-watched films on Orvessa right now',
         items: c.items.slice(0, 10),
         ranked: true,
       }));
@@ -525,7 +525,7 @@ function apiBandHtml() {
       <div>
         <div class="eyebrow">Built for developers</div>
         <h2 id="api-heading">One catalogue.<br>A real REST API.</h2>
-        <p>Every film, genre, stream and subtitle on Kuvio is served by the same open JSON API. No keys, no rate limits — query it, build on it, remix it.</p>
+        <p>Every film, genre, stream and subtitle on Orvessa is served by the same open JSON API. No keys, no rate limits — query it, build on it, remix it.</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <a class="btn btn-play" href="/docs" data-link>${icon('code')} Explore the API</a>
           <a class="btn btn-ghost" href="/api/v1/openapi.json" target="_blank" rel="noopener">${icon('external')} OpenAPI spec</a>
@@ -591,7 +591,7 @@ function runtimeLabel(value) {
 }
 
 async function renderBrowse(seq) {
-  setTitle('Browse movies — Kuvio');
+  setTitle('Browse movies — Orvessa');
   app.innerHTML = browseSkeleton();
 
   const [genres, years] = await Promise.all([getGenres().catch(() => []), getYears().catch(() => [])]);
@@ -723,7 +723,7 @@ async function renderBrowse(seq) {
     }
     titleEl.textContent = title;
     subEl.textContent = sub;
-    setTitle(`${title} — Kuvio`);
+    setTitle(`${title} — Orvessa`);
   }
 
   function renderChrome(cur, total) {
@@ -931,7 +931,7 @@ function factsHtml(movie) {
 }
 
 async function renderDetail(seq, id) {
-  setTitle('Film details — Kuvio');
+  setTitle('Film details — Orvessa');
   app.innerHTML = detailSkeleton();
 
   let movie;
@@ -949,7 +949,7 @@ async function renderDetail(seq, id) {
   if (seq !== routeSeq) return;
 
   cacheMovies([movie, ...(movie.related || [])]);
-  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Kuvio`);
+  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Orvessa`);
 
   const eid = encodeURIComponent(movie.id);
   const saved = isSavedId(movie.id);
@@ -1031,7 +1031,7 @@ async function renderDetail(seq, id) {
    ========================================================================== */
 
 async function renderWatch(seq, id) {
-  setTitle('Watching — Kuvio');
+  setTitle('Watching — Orvessa');
   app.innerHTML = `<div class="watch-page">
     <div class="sk" style="aspect-ratio:16/9;border-radius:18px;max-height:calc(100vh - 170px)"></div>
     <div class="sk sk-line w40" style="margin-top:30px;height:40px"></div>
@@ -1056,7 +1056,7 @@ async function renderWatch(seq, id) {
   const related = (movie.related || []).slice(0, 10);
   movie.related = related;
   cacheMovies([movie, ...related]);
-  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Kuvio`);
+  setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — Orvessa`);
 
   const eid = encodeURIComponent(movie.id);
   const saved = isSavedId(movie.id);
@@ -1181,7 +1181,7 @@ async function renderWatch(seq, id) {
    ========================================================================== */
 
 function renderWatchlist(seq) {
-  setTitle('My List — Kuvio');
+  setTitle('My List — Orvessa');
 
   function draw() {
     if (seq !== routeSeq) return;
@@ -1220,8 +1220,8 @@ function renderWatchlist(seq) {
   const onSaved = (e) => {
     if (e.detail && e.detail.saved === false) draw();
   };
-  document.addEventListener('kuvio:saved', onSaved);
-  addCleanup(() => document.removeEventListener('kuvio:saved', onSaved));
+  document.addEventListener('orvessa:saved', onSaved);
+  addCleanup(() => document.removeEventListener('orvessa:saved', onSaved));
 }
 
 /* ==========================================================================
@@ -1264,7 +1264,7 @@ function endpointCardHtml(ep) {
 }
 
 async function renderDocs(seq) {
-  setTitle('API documentation — Kuvio');
+  setTitle('API documentation — Orvessa');
   let stats = null;
   try {
     stats = await apiGet('/stats');
@@ -1326,8 +1326,8 @@ for (const movie of items) {
   app.innerHTML = `<div class="page"><div class="container">
     <div class="docs-hero">
       <div class="eyebrow">Developers</div>
-      <h1 class="page-title">Kuvio API</h1>
-      <p class="page-sub">A free, keyless JSON API for every film on Kuvio. This site runs entirely on these endpoints — browse the catalogue, pull metadata, proxy streams with Range requests and load subtitles as WebVTT.</p>
+      <h1 class="page-title">Orvessa API</h1>
+      <p class="page-sub">A free, keyless JSON API for every film on Orvessa. This site runs entirely on these endpoints — browse the catalogue, pull metadata, proxy streams with Range requests and load subtitles as WebVTT.</p>
       <div class="docs-base">
         <span class="pill gold">BASE URL</span>
         <code id="docs-base-url">${esc(base)}</code>

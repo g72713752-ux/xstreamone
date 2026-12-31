@@ -131,7 +131,7 @@ function startMockUpstream() {
 function buildCatalog(upstreamBase) {
   const poster = `${upstreamBase}/poster.jpg`;
   return {
-    meta: { name: 'Kuvio Test Fixture', builtAt: '2026-01-01T00:00:00.000Z', count: 7 },
+    meta: { name: 'Orvessa Test Fixture', builtAt: '2026-01-01T00:00:00.000Z', count: 7 },
     movies: [
       {
         id: 'Alpha_Adventure.1940',
@@ -275,7 +275,7 @@ let appCatalog;
 before(async () => {
   upstream = await startMockUpstream();
   const upstreamBase = `http://127.0.0.1:${upstream.address().port}`;
-  tempDir = await mkdtemp(join(tmpdir(), 'kuvio-test-'));
+  tempDir = await mkdtemp(join(tmpdir(), 'orvessa-test-'));
   const catalogPath = join(tempDir, 'catalog.json');
   await writeFile(catalogPath, JSON.stringify(buildCatalog(upstreamBase)));
   const created = createApp({ catalogPath, publicDir: PUBLIC_DIR });
@@ -335,7 +335,7 @@ describe('catalogue API', () => {
     const { res, body } = await getJson('/api/v1/health');
     assert.equal(res.status, 200);
     assert.equal(body.ok, true);
-    assert.equal(body.name, 'Kuvio API');
+    assert.equal(body.name, 'Orvessa API');
     assert.equal(body.movies, 6, 'source-less movie is dropped from the catalogue');
     assert.equal(typeof body.uptimeSec, 'number');
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
@@ -636,7 +636,7 @@ describe('playback endpoints', () => {
     assert.match(fallback.headers.get('content-type'), /^image\/svg\+xml/);
     const svg = await fallback.text();
     assert.match(svg, /^<svg /);
-    assert.match(svg, /KUVIO/);
+    assert.match(svg, /ORVESSA/);
     assert.match(svg, /Beta Noir/);
     assert.match(svg, /1952/);
 
@@ -707,7 +707,7 @@ describe('API surface', () => {
   test('GET /api lists the service entry points', async () => {
     const { res, body } = await getJson('/api');
     assert.equal(res.status, 200);
-    assert.equal(body.name, 'Kuvio API');
+    assert.equal(body.name, 'Orvessa API');
     assert.equal(body.docs, '/docs');
     assert.match(body.openapi, /\/api\/v1\/openapi\.json$/);
     assert.ok(body.endpoints.includes('/api/v1/movies'));
@@ -717,7 +717,7 @@ describe('API surface', () => {
     const { res, body } = await getJson('/api/v1/openapi.json');
     assert.equal(res.status, 200);
     assert.equal(body.openapi, '3.1.0');
-    assert.equal(body.info.title, 'Kuvio API');
+    assert.equal(body.info.title, 'Orvessa API');
     assert.ok(body.paths['/movies']);
     assert.ok(body.paths['/movies/{id}/stream']);
     assert.ok(body.paths['/movies/{id}/subtitles/{index}.vtt']);
@@ -798,7 +798,7 @@ describe('web app & static files', () => {
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
     const html = await res.text();
-    assert.match(html, /<title>Kuvio/);
+    assert.match(html, /<title>Orvessa/);
     assert.match(html, /id="app"/);
     assert.match(html, /src="\/app\.js"/);
     assert.ok(!/https?:\/\/(?!archive\.org)/.test(html.replace(/xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')), 'no unexpected third-party origins in the shell');
@@ -839,7 +839,7 @@ describe('web app & static files', () => {
     for (const path of ['/..%2f..%2fpackage.json', '/%2e%2e/%2e%2e/package.json', '/..%2fserver%2fapp.mjs']) {
       const res = await rawRequest(path);
       assert.ok([403, 404].includes(res.status), `${path} → ${res.status}`);
-      assert.ok(!res.body.toString('utf8').includes('"kuvio"'), 'package.json is not leaked');
+      assert.ok(!res.body.toString('utf8').includes('"orvessa"'), 'package.json is not leaked');
       assert.ok(!res.body.toString('utf8').includes('createApp'), 'server source is not leaked');
     }
   });
@@ -849,7 +849,7 @@ describe('web app & static files', () => {
     assert.equal(res.status, 200);
     assert.equal(res.headers['content-encoding'], 'gzip');
     const html = gunzipSync(res.body).toString('utf8');
-    assert.match(html, /Kuvio/);
+    assert.match(html, /Orvessa/);
 
     const js = await rawRequest('/app.js', { headers: { 'Accept-Encoding': 'gzip' } });
     assert.equal(js.headers['content-encoding'], 'gzip');

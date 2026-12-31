@@ -88,7 +88,7 @@ async function getJson(url, tries = 4) {
   for (let i = 0; i < tries; i++) {
     try {
       const res = await fetch(url, {
-        headers: { 'User-Agent': 'KuvioCatalogBuilder/1.0 (+local demo)' },
+        headers: { 'User-Agent': 'OrvessaCatalogBuilder/1.0 (+local demo)' },
         signal: AbortSignal.timeout(30000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -393,7 +393,7 @@ async function main() {
 
   const catalog = {
     meta: {
-      name: 'Kuvio',
+      name: 'Orvessa',
       builtAt: new Date().toISOString(),
       count: list.length,
       source: 'Internet Archive (public-domain and Creative Commons licensed films)',

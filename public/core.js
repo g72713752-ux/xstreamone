@@ -1,19 +1,19 @@
-// Shared helpers for the Kuvio front-end (no dependencies).
+// Shared helpers for the Orvessa front-end (no dependencies).
 
 export const API = '/api/v1';
 
 export const K = {
-  watchlist: 'kuvio:watchlist:v1',
-  progress: 'kuvio:progress:v1',
-  prefs: 'kuvio:prefs:v1',
+  watchlist: 'orvessa:watchlist:v1',
+  progress: 'orvessa:progress:v1',
+  prefs: 'orvessa:prefs:v1',
 };
 
 // Keys used before this rebrand. Data from every earlier brand is migrated
 // transparently so existing watchlists, progress and preferences survive.
 const LEGACY_KEYS = {
-  [K.watchlist]: ['reelhaven:watchlist:v1', 'bestone:watchlist:v1'],
-  [K.progress]: ['reelhaven:progress:v1', 'bestone:progress:v1'],
-  [K.prefs]: ['reelhaven:prefs:v1', 'bestone:prefs:v1'],
+  [K.watchlist]: ['kuvio:watchlist:v1', 'reelhaven:watchlist:v1', 'bestone:watchlist:v1'],
+  [K.progress]: ['kuvio:progress:v1', 'reelhaven:progress:v1', 'bestone:progress:v1'],
+  [K.prefs]: ['kuvio:prefs:v1', 'reelhaven:prefs:v1', 'bestone:prefs:v1'],
 };
 
 /* ---------- text & formatting ---------- */
@@ -81,7 +81,7 @@ export function fmtDate(value) {
 
 /* ---------- localStorage (all best-effort) ---------- */
 
-// Move any data stored under pre-rebrand keys to the Kuvio keys, preferring
+// Move any data stored under pre-rebrand keys to the Orvessa keys, preferring
 // the most recent previous brand. Called once at boot; safe to call repeatedly.
 export function migrateLegacyStorage() {
   for (const [key, legacyKeys] of Object.entries(LEGACY_KEYS)) {

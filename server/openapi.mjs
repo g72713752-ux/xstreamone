@@ -19,10 +19,10 @@ export function buildOpenApi(origin = 'http://localhost:4321') {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'Kuvio API',
+      title: 'Orvessa API',
       version: '1.0.0',
       description:
-        'A free REST API for the Kuvio catalogue of public-domain and Creative Commons films sourced from the Internet Archive. Supports catalogue browsing, search, filtering, related titles, proxied adaptive-free video streams with HTTP range requests, poster art and WebVTT subtitles.',
+        'A free REST API for the Orvessa catalogue of public-domain and Creative Commons films sourced from the Internet Archive. Supports catalogue browsing, search, filtering, related titles, proxied adaptive-free video streams with HTTP range requests, poster art and WebVTT subtitles.',
       license: { name: 'MIT' },
     },
     servers: [{ url: `${origin}/api/v1` }],
