@@ -10,6 +10,9 @@ import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
 const VERSION = '1.0.0';
 const UA = 'XstreamOne/1.0 (+public-domain catalogue demo)';
 const SESSION_COOKIE = 'xso_session';
+// Non-secret companion cookie the front-end can read to notice a missing
+// session (cached shell, cleared cookies) before firing an API request.
+const SESSION_HINT_COOKIE = 'xso_ready';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const RATE_WINDOW_MS = 60 * 1000;
 
@@ -87,11 +90,27 @@ export function createApp(options = {}) {
     return createHmac('sha256', sessionSecret).update(`xso-session:${issuedAt}`).digest('base64url');
   }
 
-  function sessionCookie(req) {
+  function isEmbeddedDocumentRequest(req) {
+    const dest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
+    const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    return ['iframe', 'frame', 'embed', 'object'].includes(dest) && (site === 'cross-site' || site === 'same-site');
+  }
+
+  function sessionCookies(req) {
     const issuedAt = now();
     const token = `${issuedAt}.${signSession(issuedAt)}`;
-    const secure = isSecureRequest(req) ? '; Secure' : '';
-    return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secure}`;
+    // A page embedded in a cross-site iframe (for example a cloud IDE preview)
+    // is a third-party context where SameSite=Strict cookies are never sent.
+    // Use SameSite=None + Secure there; same-origin and Sec-Fetch-Site checks
+    // still stop any cross-origin use of the API.
+    const embedded = isEmbeddedDocumentRequest(req);
+    const sameSite = embedded ? 'None' : 'Strict';
+    const secure = embedded || isSecureRequest(req) ? '; Secure' : '';
+    const maxAge = Math.floor(SESSION_TTL_MS / 1000);
+    return [
+      `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAge}${secure}`,
+      `${SESSION_HINT_COOKIE}=1; Path=/; SameSite=${sameSite}; Max-Age=${maxAge}${secure}`,
+    ];
   }
 
   function readCookie(req, name) {
@@ -119,17 +138,34 @@ export function createApp(options = {}) {
   }
 
   // The API exists only for this website's own pages. Reject anything a browser
-  // marks as cross-site / same-site (another origin or subdomain), plus any
-  // mismatched Origin or Referer header.
+  // marks as cross-site / same-site (another origin or subdomain). When the
+  // browser supplies Sec-Fetch-Site it is authoritative and unlike Host/Referer
+  // is never rewritten by reverse proxies. For non-browser clients (no
+  // Sec-Fetch-Site) fall back to matching Origin/Referer against the host,
+  // X-Forwarded-Host or PUBLIC_ORIGIN.
   function isSameOriginRequest(req) {
     const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
-    if (site && site !== 'same-origin' && site !== 'none') return false;
-    const host = String(req.headers.host || '').toLowerCase();
+    if (site) return site === 'same-origin' || site === 'none';
+
+    const allowedHosts = new Set();
+    if (req.headers.host) allowedHosts.add(String(req.headers.host).toLowerCase());
+    for (const h of String(req.headers['x-forwarded-host'] || '').split(',')) {
+      const value = h.trim().toLowerCase();
+      if (value) allowedHosts.add(value);
+    }
+    if (process.env.PUBLIC_ORIGIN) {
+      try {
+        allowedHosts.add(new URL(process.env.PUBLIC_ORIGIN).host.toLowerCase());
+      } catch {
+        // Ignore malformed configuration and keep the request-derived hosts.
+      }
+    }
+
     const origin = req.headers.origin;
     if (origin !== undefined) {
       if (origin === 'null') return false;
       try {
-        if (new URL(String(origin)).host.toLowerCase() !== host) return false;
+        if (!allowedHosts.has(new URL(String(origin)).host.toLowerCase())) return false;
       } catch {
         return false;
       }
@@ -137,7 +173,7 @@ export function createApp(options = {}) {
     const referer = req.headers.referer;
     if (referer !== undefined) {
       try {
-        if (new URL(String(referer)).host.toLowerCase() !== host) return false;
+        if (!allowedHosts.has(new URL(String(referer)).host.toLowerCase())) return false;
       } catch {
         return false;
       }
@@ -499,7 +535,7 @@ export function createApp(options = {}) {
     res.setHeader('Content-Security-Policy', CSP);
     res.setHeader('Content-Type', type);
     res.setHeader('Cache-Control', cache);
-    if (isHtml) res.setHeader('Set-Cookie', sessionCookie(req));
+    if (isHtml) res.setHeader('Set-Cookie', sessionCookies(req));
 
     const compressible = isHtml || ext === '.css' || ext === '.js' || ext === '.svg' || ext === '.json';
     if (compressible && /\bgzip\b/.test(String(req.headers['accept-encoding'] || '')) && body.length > 512) {

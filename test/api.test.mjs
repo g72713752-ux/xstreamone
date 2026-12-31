@@ -740,6 +740,9 @@ describe('API protection', () => {
     assert.match(raw, /; SameSite=Strict/);
     assert.match(raw, /; Path=\//);
     assert.ok(!/; Secure/.test(raw), 'no Secure flag on plain HTTP');
+    const hint = cookies.find((c) => c.startsWith('xso_ready=')) || '';
+    assert.ok(hint, 'readable session hint cookie issued');
+    assert.ok(!/HttpOnly/.test(hint), 'hint cookie should be readable by the page');
     await res.arrayBuffer();
 
     const https = await rawRequest('/', { headers: { 'X-Forwarded-Proto': 'https' } });
@@ -782,6 +785,35 @@ describe('API protection', () => {
     const same = await apiFetch('/api/v1/health', { headers: { 'Sec-Fetch-Site': 'same-origin', Origin: base, Referer: `${base}/movies` } });
     assert.equal(same.status, 200);
     assert.equal((await same.json()).ok, true);
+  });
+
+  test('same-origin fetch metadata is trusted behind host-rewriting reverse proxies', async () => {
+    // A preview proxy may forward Host: internal while the browser's Referer
+    // and Origin carry the public hostname. Sec-Fetch-Site is authoritative.
+    const res = await rawRequest('/api/v1/health', {
+      headers: {
+        Cookie: sessionCookie,
+        Host: 'internal:4321',
+        'Sec-Fetch-Site': 'same-origin',
+        Origin: 'https://preview.example',
+        Referer: 'https://preview.example/movies',
+      },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body.toString('utf8')).ok, true);
+  });
+
+  test('pages embedded in a cross-site iframe receive a SameSite=None; Secure session cookie', async () => {
+    const res = await rawRequest('/', {
+      headers: { 'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Site': 'cross-site', 'X-Forwarded-Proto': 'https' },
+    });
+    assert.equal(res.status, 200);
+    const cookie = String(res.headers['set-cookie']);
+    assert.match(cookie, /^xso_session=/);
+    assert.match(cookie, /; SameSite=None/);
+    assert.match(cookie, /; Secure/);
+    assert.match(cookie, /; HttpOnly/);
+    assert.match(cookie, /xso_ready=1; Path=\/; SameSite=None/);
   });
 
   test('API exposes no CORS headers, supports only GET/HEAD and has no public spec', async () => {

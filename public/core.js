@@ -222,12 +222,82 @@ export function pickSummary(movie) {
   };
 }
 
+let sessionRefresh = null;
+
+// Re-open the site shell to obtain a fresh session cookie. Used when the
+// server restarted, the cookie expired or a preview iframe blocked it.
+function refreshSiteSession() {
+  if (!sessionRefresh) {
+    sessionRefresh = fetch('/', { cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'text/html' } })
+      .catch(() => null)
+      .finally(() => {
+        sessionRefresh = null;
+      });
+  }
+  return sessionRefresh;
+}
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Poster/key-art images are plain <img> requests, so a stale session would leave
+// broken thumbnails. Refresh the session once and reload the failed image.
+if (typeof document !== 'undefined') {
+  document.addEventListener('error', (event) => {
+    const el = event.target;
+    if (!(el instanceof HTMLImageElement)) return;
+    const src = el.currentSrc || el.getAttribute('src') || '';
+    if (!src.includes('/api/v1/') || el.dataset.sessionRetry === '1') return;
+    el.dataset.sessionRetry = '1';
+    refreshSiteSession().then(() => {
+      el.src = src;
+    });
+  }, true);
+}
+
+function hasSessionHint() {
+  try {
+    return document.cookie.split(';').some((part) => part.trim().startsWith('xso_ready='));
+  } catch {
+    return true;
+  }
+}
+
 export async function apiGet(path, options = {}) {
   const url = path.startsWith('http') ? path : `${API}${path}`;
-  const res = await fetch(url, {
-    headers: { Accept: 'application/json' },
-    signal: options.signal,
-  });
+  let res;
+  let retried = false;
+  // Cached shell or cleared cookies: obtain a fresh session before the first
+  // call so the page never flashes an error screen or logs a stray 401.
+  if (!hasSessionHint()) await refreshSiteSession();
+  for (;;) {
+    try {
+      res = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+        signal: options.signal,
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError' || retried) throw err;
+      // One quick retry covers a server that is restarting or waking up.
+      retried = true;
+      await delay(350);
+      continue;
+    }
+    if (!retried && (res.status === 401 || res.status === 403)) {
+      let code = '';
+      try {
+        code = (await res.clone().json())?.code || '';
+      } catch {
+        // Non-JSON body; fall through and report the HTTP error.
+      }
+      if (code === 'SESSION_REQUIRED' || code === 'CROSS_ORIGIN_BLOCKED') {
+        retried = true;
+        await refreshSiteSession();
+        continue;
+      }
+    }
+    break;
+  }
   let data = null;
   try {
     data = await res.json();

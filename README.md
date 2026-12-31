@@ -31,6 +31,7 @@ Requires **Node.js 20+** (tested on Node 24). There are no dependencies to insta
 ```bash
 cd xstreamone
 npm start                      # http://localhost:4321
+npm run start:daemon           # same server, auto-restarted if it exits (logs in .run/server.log)
 ```
 
 | URL | Purpose |
@@ -50,6 +51,7 @@ npm start                      # http://localhost:4321
 | `XSTREAMONE_CATALOG` | `data/catalog.json` | Path to an alternative catalogue file. The legacy names `ORVESSA_CATALOG`, `KUVIO_CATALOG`, `REELHAVEN_CATALOG` and `BESTO_CATALOG` are still honoured. |
 | `API_RATE_LIMIT` | `600` | Maximum JSON API requests per minute per IP (0 disables). |
 | `MEDIA_RATE_LIMIT` | `240` | Maximum stream/poster/subtitle proxy requests per minute per IP (0 disables). |
+| `PUBLIC_ORIGIN` | — | Optional public origin (e.g. `https://movies.example.com`) for deployments behind a proxy that rewrites `Host` and does not send `X-Forwarded-Host`. |
 
 ```bash
 PORT=8080 npm start
@@ -66,8 +68,10 @@ The web app works without any external JavaScript, CSS, font or image requests: 
 
 XstreamOne is a streaming website first. Its inner API exists only to serve the site's own pages, so it is deliberately closed to outside callers:
 
-- **Session gate** — every HTML response (including SPA routes) sets `xso_session`, an HMAC-SHA256-signed, 12-hour cookie with `HttpOnly`, `SameSite=Strict`, `Path=/` and `Secure` when served over HTTPS. Every `/api` and `/api/v1` request must present a valid cookie; missing, forged, tampered or expired cookies receive `401 SESSION_REQUIRED`.
-- **Same-origin only** — API requests with `Sec-Fetch-Site: cross-site` or `same-site`, an `Origin`/`Referer` for another host, or `Origin: null` are rejected with `403 CROSS_ORIGIN_BLOCKED`, even with a valid cookie. This also stops other sites from embedding streams, posters or subtitles (hotlinking).
+- **Session gate** — every HTML response (including SPA routes) sets `xso_session`, an HMAC-SHA256-signed, 12-hour cookie with `HttpOnly`, `SameSite=Strict`, `Path=/` and `Secure` when served over HTTPS, plus a non-secret `xso_ready=1` hint cookie. Every `/api` and `/api/v1` request must present a valid cookie; missing, forged, tampered or expired cookies receive `401 SESSION_REQUIRED`.
+- **Proxy & preview friendly** — behind host-rewriting preview proxies the browser's `Sec-Fetch-Site` header is authoritative, so a public `Referer` paired with an internal `Host` still works. When the page is embedded in a cross-site iframe (for example a cloud IDE preview over HTTPS), its document request receives `SameSite=None; Secure` cookies so third-party cookie rules do not lock the site out; same-origin enforcement still blocks all cross-origin API use. For non-browser clients without `Sec-Fetch-Site`, `Origin`/`Referer` must match `Host`, `X-Forwarded-Host` or `PUBLIC_ORIGIN`.
+- **Automatic recovery** — if a session is missing (cached shell, cleared cookies) the app re-opens the shell before its first call; if the cookie is stale (server restarted or 12 h expiry) a `401`/`403 SESSION_REQUIRED` triggers one silent session refresh and retry, so open tabs and SPA navigation keep working without a manual reload. A single short retry also covers a server that is restarting.
+- **Same-origin only** — API requests with `Sec-Fetch-Site: cross-site` or `same-site` are rejected with `403 CROSS_ORIGIN_BLOCKED`, even with a valid cookie, and non-browser requests with a mismatched `Origin`/`Referer` (or `Origin: null`) are rejected the same way. This also stops other sites from embedding streams, posters or subtitles (hotlinking).
 - **No public API surface** — no CORS headers (`Access-Control-Allow-Origin` is never sent and `OPTIONS` preflights are not supported), no OpenAPI document, no `/docs` page, no API links in the UI. Only `GET` and `HEAD` are allowed; anything else returns `405`.
 - **Per-IP rate limits** — token buckets in memory, separate for JSON API calls and for stream/poster/subtitle proxy requests. Exceeding a limit returns `429 RATE_LIMITED` with `Retry-After`.
 - **No credentials in data** — the catalogue contains only public archive metadata; no accounts, no cookies beyond the session token, no tracking scripts.
@@ -124,7 +128,8 @@ xstreamone/
 ├── data/
 │   └── catalog.json          baked catalogue (240 films, ~390 KB)
 ├── scripts/
-│   └── build-catalog.mjs     rebuilds data/catalog.json from archive.org
+│   ├── build-catalog.mjs     rebuilds data/catalog.json from archive.org
+│   └── serve-daemon.sh       self-restarting runner (npm run start:daemon)
 ├── server/
 │   ├── index.mjs             entry point (PORT, HOST, XSTREAMONE_CATALOG, rate limits)
 │   ├── app.mjs               HTTP server: session gate, private API, proxies, static + SPA fallback
@@ -138,7 +143,7 @@ xstreamone/
 │   ├── favicon.svg
 │   └── fonts/                self-hosted Anton + Inter (woff2)
 └── test/
-    └── api.test.mjs          39 Node tests against a fixture catalogue + mock Range upstream
+    └── api.test.mjs          41 Node tests against a fixture catalogue + mock Range upstream
 ```
 
 ### Routing
@@ -179,16 +184,16 @@ Catalogue snapshots can drift as archive items change; if a stream or poster goe
 npm test
 ```
 
-`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the XstreamOne app backed by a fixture catalogue. It covers **39 tests**:
+`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the XstreamOne app backed by a fixture catalogue. It covers **41 tests**:
 
 - **SRT→WebVTT** — commas, short fractions, missing hours, BOM/CRLF, pass-through.
 - **Catalogue API** — health, summary shape, pagination/clamping, every filter and sort, search relevance, `/search` validation, detail/related/404s, genres, years, collections (including hiding sparse shelves), home feed, random, stats and licence breakdown.
 - **Playback endpoints** — full stream proxying, `Range` → `206` with exact bytes/headers, upstream Range forwarding, redirects, suffix/open-ended ranges, `HEAD`, `404`/`502` error paths, poster upstream + SVG fallback caching, subtitle conversion and caching, upstream subtitle failure.
-- **API protection** — session cookie attributes (HttpOnly, SameSite=Strict, Secure behind HTTPS), missing/forged/tampered cookie rejection, cross-site and foreign-origin blocking, no CORS headers, GET/HEAD only, removal of the public OpenAPI route, per-IP rate limiting with `Retry-After`.
+- **API protection** — session cookie attributes (HttpOnly, SameSite=Strict, Secure behind HTTPS, readable hint cookie), missing/forged/tampered cookie rejection, cross-site and foreign-origin blocking, host-rewriting reverse-proxy support via `Sec-Fetch-Site`, `SameSite=None; Secure` cookies for cross-site iframes, no CORS headers, GET/HEAD only, removal of the public OpenAPI route, per-IP rate limiting with `Retry-After`.
 - **API surface** — private `/api` index, unknown routes, malformed percent-encoding, gzip compression.
 - **Web app & static files** — index shell and security headers (CSP, CORP, COOP, frame denial, permissions policy, HSTS over HTTPS), MIME types for modules/CSS/fonts, SPA fallback routes, missing-asset 404s, path-traversal protection, gzip for HTML/JS, `HEAD`.
 
-The app was additionally verified end-to-end in Chromium (Playwright) across desktop (1440×900) and mobile (390×844): XstreamOne shell and branding, header search and profile menu, legacy storage migration, hero carousel, Top 10 Today and rails, genre chips, browse filters/search/pagination/history, title page, live archive playback, every player control and shortcut, quality switching, captions, fullscreen, Picture-in-Picture, resume/Continue Watching, My List, 404, blocked external API access and zero console errors.
+The app was additionally verified end-to-end in Chromium (Playwright) across desktop (1440×900) and mobile (390×844): XstreamOne shell and branding, header search and profile menu, legacy storage migration, hero carousel, Top 10 Today and rails, genre chips, browse filters/search/pagination/history, title page, live archive playback, every player control and shortcut, quality switching, captions, fullscreen, Picture-in-Picture, resume/Continue Watching, My List, 404, blocked external API access, automatic recovery from a cleared/stale session cookie and zero console errors.
 
 ---
 

@@ -6,6 +6,7 @@
   "private": true,
   "scripts": {
     "start": "node server/index.mjs",
+    "start:daemon": "bash scripts/serve-daemon.sh",
     "dev": "node --watch server/index.mjs",
     "build:catalog": "node scripts/build-catalog.mjs",
     "test": "node --test test/*.test.mjs"
