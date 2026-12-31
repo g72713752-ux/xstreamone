@@ -12,7 +12,7 @@
 
 | Area | What you get |
 | --- | --- |
-| **Catalogue** | 240 curated films (1903–2016) across 19 genres, 410 stream sources, 124 subtitled titles. Baked into `data/catalog.json` for instant startup. |
+| **Catalogue** | 240 curated films (1903–2016) across 19 genres, 410 stream sources, 124 subtitled titles. Baked into `server/data/catalog.json` for instant startup. |
 | **Interface** | Netflix-style streaming design: near-black canvas, signature red accent, XstreamOne wordmark and gradient X icon, transparent-to-solid header with expandable search and guest profile menu, 16:9 landscape cards, full-bleed title pages and a mobile bottom navigation bar. |
 | **Home** | Auto-advancing billboard hero carousel (Play / More Info / My List), ranked **Top 10 Today** rail, genre chip strip, ten curated landscape-art rails (Trending Now, Newest Additions, Top Rated, Film Noir, Sci-Fi & Beyond, Gothic & Horror, Animation Classics, Westerns, The Silent Era, Quick Gems) and Continue Watching. |
 | **Browse & search** | Debounced full-text search (title, director, genre, synopsis), genre / decade / runtime / rating filters, six sort orders, active-filter pills, clear-all, load-more pagination, shareable URLs and browser back/forward support. |
@@ -48,7 +48,8 @@ npm run start:daemon           # same server, auto-restarted if it exits (logs i
 | --- | --- | --- |
 | `PORT` | `4321` | HTTP port. |
 | `HOST` | `0.0.0.0` | Bind address. |
-| `XSTREAMONE_CATALOG` | `data/catalog.json` | Path to an alternative catalogue file. The legacy names `ORVESSA_CATALOG`, `KUVIO_CATALOG`, `REELHAVEN_CATALOG` and `BESTO_CATALOG` are still honoured. |
+| `XSTREAMONE_CATALOG` | `server/data/catalog.json` | Path to an alternative catalogue file. The legacy names `ORVESSA_CATALOG`, `KUVIO_CATALOG`, `REELHAVEN_CATALOG` and `BESTO_CATALOG` are still honoured. |
+| `XSTREAMONE_STREAM_MODE` | `proxy` (local) · `redirect` (Vercel) | `proxy` tunnels video through this server with Range support. `redirect` answers `/stream` with a `302` to the archive.org CDN — used automatically on Vercel because serverless Functions cannot proxy whole films reliably. |
 | `API_RATE_LIMIT` | `900` | Maximum JSON API requests per minute per IP (0 disables). |
 | `MEDIA_RATE_LIMIT` | `2400` | Maximum stream/poster/subtitle proxy requests per minute per IP (0 disables). |
 | `PUBLIC_ORIGIN` | — | Optional public origin (e.g. `https://movies.example.com`) for deployments behind a proxy that rewrites `Host` and does not send `X-Forwarded-Host`. |
@@ -61,6 +62,19 @@ npm run dev                    # node --watch
 > **Upgrading from Orvessa, Kuvio, Reelhaven or BestOne.** Earlier releases shipped under those names. XstreamOne keeps full backwards compatibility: local watchlists, watch progress and player preferences are migrated from `orvessa:*`, `kuvio:*`, `reelhaven:*` and `bestone:*` to `xstreamone:*` on first load, and `ORVESSA_CATALOG`, `KUVIO_CATALOG`, `REELHAVEN_CATALOG` / `BESTO_CATALOG` continue to work.
 
 The web app works without any external JavaScript, CSS, font or image requests: fonts are self-hosted, posters are proxied by the server, and all code is vanilla ES modules.
+
+### Deploy on Vercel
+
+The repository is a zero-build Vercel project; the included `vercel.json` wires it up, so importing the repo (Framework preset **Other**, Root Directory = repository root, no build command) is enough.
+
+- **Static assets** in `public/` (`app.js`, `core.js`, `player.js`, `styles.css`, fonts, favicon) are served straight from Vercel's CDN.
+- **Everything else** — `/`, extension-less page routes such as `/movies`, `/movie/:id`, `/watch/:id` (including dotted ids like `Night.Of.The.Living.Dead_1080p`), and all of `/api` + `/api/*` — is rewritten to the single Function at `api/index.mjs`. Missing files still return 404. `/index.html` redirects to `/`.
+- **HTML shell & catalogue live in `server/data/`** (`index.html`, `catalog.json`), not in `public/`, and ship with the Function via `functions["api/index.mjs"].includeFiles`. That guarantees every page passes through the Function and gets a fresh signed page token and session cookie; the CDN can never serve an un-tokenised shell.
+- **Streaming on Vercel**: because a serverless Function cannot proxy a 90-minute film reliably, `/api/v1/movies/:id/stream` answers `302` to the archive.org CDN (`XSTREAMONE_STREAM_MODE=redirect`, automatic when `VERCEL=1`). archive.org supports HTTP Range natively, so playback, seeking and quality switching keep working; posters, subtitles and all JSON stay same-origin through the Function. Locally and on any long-running Node host the identical route proxies the stream byte-for-byte.
+- **Headers & CSP** for both the CDN files and the Function come from `vercel.json` (`headers`), matching the Node server: frame denial, CORP/COOP `same-origin`, `Referrer-Policy: same-origin`, HSTS and a CSP whose `media-src` additionally allows `https://archive.org` and `https://*.archive.org` for redirect-mode playback.
+- **Environment variables** from the table above (for example `API_RATE_LIMIT`, `XSTREAMONE_CATALOG`) can be set in the Vercel project settings.
+
+Verify the routing locally without a Vercel account by importing `api/index.mjs` as a plain Node HTTP handler — the test suite does exactly that (`Vercel Function entrypoint` tests).
 
 ---
 
@@ -75,7 +89,7 @@ XstreamOne is a streaming website first. Its inner API exists only to serve the 
 - **No public API surface** — no CORS headers (`Access-Control-Allow-Origin` is never sent and `OPTIONS` preflights are not supported), no OpenAPI document, no `/docs` page, no API links in the UI. Only `GET` and `HEAD` are allowed; anything else returns `405`.
 - **Per-IP rate limits** — fixed-window counters in memory, separate for JSON API calls (default 900/min) and for stream/poster/subtitle proxy requests (default 2400/min, generous enough for fast browsing of image-heavy rails). Exceeding a limit returns `429 RATE_LIMITED` with `Retry-After`.
 - **No credentials in data** — the catalogue contains only public archive metadata; no accounts, no cookies beyond the session token, no tracking scripts.
-- **Response headers** — strict CSP (`default-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: same-origin`, `Permissions-Policy` locking camera/microphone/geolocation/payment/usb, and `Strict-Transport-Security` when the request arrives over HTTPS. API responses are marked `private`/`no-store`.
+- **Response headers** — strict CSP (`default-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`; `media-src` allows only `'self'`, `blob:` and the archive.org CDN hosts needed by redirect-mode streaming), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: same-origin`, `Permissions-Policy` locking camera/microphone/geolocation/payment/usb, and `Strict-Transport-Security` when the request arrives over HTTPS. On Vercel the same headers are applied by `vercel.json` to both CDN files and the Function. API responses are marked `private`/`no-store`.
 - **Input & upstream safety** — static file resolution blocks path traversal outside `public/`; every catalogue value interpolated into HTML is escaped; stream/poster/subtitle URLs are rebuilt from validated catalogue ids; upstream requests use a fixed `User-Agent`, timeouts for poster/subtitle calls and abort signals when a streaming client disconnects. Poster content must be a real image under 5 MB.
 
 ### How the site talks to its inner API
@@ -95,7 +109,7 @@ The browser loads the page, receives the signed page token and session cookie, a
 | `GET /api/v1/movies/{id}/poster` | Archive poster or generated 16:9 SVG key art. |
 | `GET /api/v1/movies/{id}/subtitles/{index}.vtt` | Subtitle track converted from SRT to WebVTT on the fly and cached. |
 
-Raw archive URLs are never exposed to the browser; the front end only sees same-origin `/stream`, `/poster` and `/subtitles` paths. Error responses use `{ "error": "…", "code": "…" }` with `400`, `401`, `403`, `404`, `405`, `429`, `500` or `502`.
+Raw archive URLs are not present in API JSON; the front end only requests same-origin `/stream`, `/poster` and `/subtitles` paths. A self-hosted server proxies streams itself; on Vercel the stream route responds `302` to the archive.org CDN (and the CSP allows media from archive.org only). Error responses use `{ "error": "…", "code": "…" }` with `400`, `401`, `403`, `404`, `405`, `429`, `500` or `502`.
 
 ---
 
@@ -123,32 +137,36 @@ Keyboard shortcuts only fire when focus is not in a form field.
 
 ```
 xstreamone/
-├── package.json              zero dependencies; start / dev / build:catalog / test
+├── api/
+│   └── index.mjs             Vercel Function entrypoint (page routes + API)
+├── vercel.json               Vercel routing, function bundle (server/data/**), headers/CSP
+├── .vercelignore
+├── package.json              zero dependencies; start / start:daemon / dev / build:catalog / test
 ├── README.md
-├── data/
-│   └── catalog.json          baked catalogue (240 films, ~390 KB)
 ├── scripts/
-│   ├── build-catalog.mjs     rebuilds data/catalog.json from archive.org
+│   ├── build-catalog.mjs     rebuilds server/data/catalog.json from archive.org
 │   └── serve-daemon.sh       self-restarting runner (npm run start:daemon)
 ├── server/
-│   ├── index.mjs             entry point (PORT, HOST, XSTREAMONE_CATALOG, rate limits)
-│   ├── app.mjs               HTTP server: session gate, private API, proxies, static + SPA fallback
-│   └── catalog.mjs           catalogue indexing, filtering, search, collections, stats, SRT→VTT
-├── public/
-│   ├── index.html            app shell, icon sprite, header/footer/bottom nav
+│   ├── index.mjs             Node entry point (PORT, HOST, XSTREAMONE_CATALOG, rate limits)
+│   ├── app.mjs               request handler: token/session gate, private API, proxies, static + SPA fallback
+│   ├── catalog.mjs           catalogue indexing, filtering, search, collections, stats, SRT→VTT
+│   └── data/
+│       ├── catalog.json      baked catalogue (240 films, ~390 KB)
+│       └── index.html        HTML shell (app.js shell, sprite, header/footer/bottom nav) — tokenised per response
+├── public/                   CDN-served static assets (no index.html)
 │   ├── styles.css            XstreamOne streaming design system and responsive layout
-│   ├── core.js               formatting, storage, API client, shared helpers
+│   ├── core.js               formatting, storage, API client, page token, shared helpers
 │   ├── player.js             custom video player
 │   ├── app.js                router, views, interactions
 │   ├── favicon.svg
 │   └── fonts/                self-hosted Anton + Inter (woff2)
 └── test/
-    └── api.test.mjs          44 Node tests against a fixture catalogue + mock Range upstream
+    └── api.test.mjs          46 Node tests against a fixture catalogue + mock Range upstream
 ```
 
 ### Routing
 
-Client-side routes handled by `public/app.js` (the server serves `index.html` for any extension-less path):
+Client-side routes handled by `public/app.js` (the server serves the shell from `server/data/index.html` for `/`, `/index.html` and every SPA route, including dotted film ids):
 
 `/` · `/movies` · `/movie/:id` · `/watch/:id` · `/watchlist` · anything else → 404 page.
 
@@ -156,7 +174,7 @@ Client-side routes handled by `public/app.js` (the server serves `index.html` fo
 
 ## Catalogue
 
-`data/catalog.json` is generated by `scripts/build-catalog.mjs`:
+`server/data/catalog.json` is generated by `scripts/build-catalog.mjs`:
 
 ```bash
 npm run build:catalog                      # 240 films, 8 search pages
@@ -184,16 +202,17 @@ Catalogue snapshots can drift as archive items change; if a stream or poster goe
 npm test
 ```
 
-`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the XstreamOne app backed by a fixture catalogue. It covers **44 tests**:
+`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the XstreamOne app backed by a fixture catalogue. It covers **46 tests**:
 
 - **SRT→WebVTT** — commas, short fractions, missing hours, BOM/CRLF, pass-through.
 - **Catalogue API** — health, summary shape, pagination/clamping, every filter and sort, search relevance, `/search` validation, detail/related/404s, genres, years, collections (including hiding sparse shelves), home feed, random, stats and licence breakdown.
-- **Playback endpoints** — full stream proxying, `Range` → `206` with exact bytes/headers, upstream Range forwarding, redirects, suffix/open-ended ranges, `HEAD`, `404`/`502` error paths, poster upstream + SVG fallback caching, subtitle conversion and caching, upstream subtitle failure.
+- **Playback endpoints** — full stream proxying, `Range` → `206` with exact bytes/headers, upstream Range forwarding, redirects, suffix/open-ended ranges, `HEAD`, `404`/`502` error paths, poster upstream + SVG fallback caching, subtitle conversion and caching, upstream subtitle failure, and Vercel-style `redirect` stream mode (`302` to the archive source without proxying).
 - **API protection** — session cookie attributes (HttpOnly, SameSite=Strict, Secure behind HTTPS), page token embedded in the HTML shell and accepted via header or `?xso_token=` without cookies, signed-token/cookie tampering rejection (a cookie value is not accepted as a page token), cross-site and foreign-origin blocking, host-rewriting proxy support via `Sec-Fetch-Site` and via the page token, `SameSite=None; Secure` cookies for cross-site iframes, no CORS headers, GET/HEAD only, removal of the public OpenAPI route, per-IP rate limiting with `Retry-After`.
 - **API surface** — private `/api` index, unknown routes, malformed percent-encoding, gzip compression.
-- **Web app & static files** — index shell and security headers (CSP, CORP, COOP, frame denial, permissions policy, HSTS over HTTPS), MIME types for modules/CSS/fonts, SPA fallback routes, missing-asset 404s, path-traversal protection, gzip for HTML/JS, `HEAD`.
+- **Web app & static files** — index shell and security headers (CSP, CORP, COOP, frame denial, permissions policy, HSTS over HTTPS), MIME types for modules/CSS/fonts, SPA fallback routes (including dotted film ids such as `Night.Of.The.Living.Dead_1080p`), missing-asset 404s, path-traversal protection, gzip for HTML/JS, `HEAD`.
+- **Vercel Function entrypoint** — `api/index.mjs` serves the tokenised shell for `/` and SPA routes, gates the API, handles the `/api/index.mjs` rewrite-destination fallback, and answers stream routes with a `302` to archive.org.
 
-The app was additionally verified end-to-end in Chromium (Playwright) across desktop (1440×900) and mobile (390×844): XstreamOne shell and branding, header search and profile menu, legacy storage migration, hero carousel, Top 10 Today and rails, genre chips, browse filters/search/pagination/history, title page, live archive playback, every player control and shortcut, quality switching, captions, fullscreen, Picture-in-Picture, resume/Continue Watching, My List, 404, blocked external API access, cookie-free browsing (tokens only), automatic recovery after a live server restart and zero unexpected console errors.
+The app was additionally verified end-to-end in Chromium (Playwright) across desktop (1440×900) and mobile (390×844): XstreamOne shell and branding, header search and profile menu, legacy storage migration, hero carousel, Top 10 Today and rails, genre chips, browse filters/search/pagination/history, title page, live archive playback, every player control and shortcut, quality switching, captions, fullscreen, Picture-in-Picture, resume/Continue Watching, My List, 404 (including dotted film ids), blocked external API access, cookie-free browsing (tokens only), automatic recovery after a live server restart and zero unexpected console errors. The same suite was re-run against a local simulation of the Vercel routing (CDN static files + `api/index.mjs` Function + `302` streaming from archive.org) with **11/11 steps passing** and zero console errors.
 
 ---
 

@@ -22,7 +22,7 @@ const { server } = createApp({
     process.env.KUVIO_CATALOG ||
     process.env.REELHAVEN_CATALOG ||
     process.env.BESTO_CATALOG ||
-    resolve(ROOT, 'data/catalog.json'),
+    resolve(ROOT, 'server/data/catalog.json'),
   publicDir: resolve(ROOT, 'public'),
   rateLimits: {
     api: envNumber('API_RATE_LIMIT', 900),

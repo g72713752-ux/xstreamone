@@ -712,6 +712,25 @@ describe('playback endpoints', () => {
     assert.equal(unknownMovie.body.code, 'MOVIE_NOT_FOUND');
   });
 
+  test('redirect stream mode answers 302 to the archive source without proxying', async () => {
+    const redirectApp = createApp({ catalogPath: catalogFixturePath, publicDir: PUBLIC_DIR, streamMode: 'redirect' });
+    await new Promise((resolvePromise) => redirectApp.server.listen(0, '127.0.0.1', resolvePromise));
+    const origin = `http://127.0.0.1:${redirectApp.server.address().port}`;
+    try {
+      const cookie = await openSession(origin);
+      const res = await apiFetch('/api/v1/movies/Alpha_Adventure.1940/stream?source=0', { redirect: 'manual' }, origin, cookie);
+      assert.equal(res.status, 302);
+      assert.match(res.headers.get('location'), /^http:\/\/127\.0\.0\.1:\d+\//);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      await res.arrayBuffer();
+
+      const head = await apiFetch('/api/v1/movies/Alpha_Adventure.1940/stream?source=0', { method: 'HEAD', redirect: 'manual' }, origin, cookie);
+      assert.equal(head.status, 302);
+    } finally {
+      await new Promise((resolvePromise) => redirectApp.server.close(resolvePromise));
+    }
+  });
+
   test('subtitle upstream failure returns 502', async () => {
     // Build a tiny throwaway app whose only movie has a failing subtitle URL.
     const badCatalogPath = join(tempDir, 'bad-sub.json');
@@ -1006,7 +1025,7 @@ describe('web app & static files', () => {
   });
 
   test('SPA routes fall back to index.html while missing assets 404', async () => {
-    for (const path of ['/movies', '/movies?genre=Film%20Noir', '/movie/his_girl_friday', '/watch/his_girl_friday', '/watchlist', '/movie/unknown-id']) {
+    for (const path of ['/movies', '/movies?genre=Film%20Noir', '/movie/his_girl_friday', '/watch/his_girl_friday', '/watchlist', '/movie/unknown-id', '/movie/Night.Of.The.Living.Dead_1080p', '/watch/Night.Of.The.Living.Dead_1080p']) {
       const res = await fetch(`${base}${path}`);
       assert.equal(res.status, 200, path);
       assert.match(res.headers.get('content-type'), /^text\/html/, path);
@@ -1044,5 +1063,57 @@ describe('web app & static files', () => {
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /^text\/html/);
     assert.equal((await res.arrayBuffer()).byteLength, 0);
+  });
+});
+
+/* --------------------------------------------------------------------------
+   Vercel Function entrypoint
+   -------------------------------------------------------------------------- */
+
+describe('Vercel Function entrypoint', () => {
+  test('serves the tokenised shell, gated API and redirect-mode streams', async () => {
+    const { default: vercelHandler } = await import('../api/index.mjs');
+    const srv = createServer((req, res) => {
+      vercelHandler(req, res).catch(() => {
+        res.statusCode = 500;
+        res.end('error');
+      });
+    });
+    await new Promise((resolvePromise) => srv.listen(0, '127.0.0.1', resolvePromise));
+    const origin = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const root = await fetch(`${origin}/`);
+      const html = await root.text();
+      assert.equal(root.status, 200);
+      assert.match(root.headers.get('content-type'), /^text\/html/);
+      assert.match(html, /id="app"/);
+      const tokenMatch = /<meta name="xso-token" content="([^"]+)">/.exec(html);
+      assert.ok(tokenMatch, 'page token embedded in the Vercel shell');
+      assert.equal(root.headers.get('content-security-policy'), null, 'vercel.json supplies security headers in production');
+      assert.match(String(root.headers.get('set-cookie')), /^xso_session=/);
+
+      const noAuth = await fetch(`${origin}/api/v1/health`);
+      assert.equal(noAuth.status, 401);
+      const health = await fetch(`${origin}/api/v1/health`, { headers: { 'X-Xso-Token': tokenMatch[1] } });
+      assert.equal(health.status, 200);
+      assert.equal((await health.json()).name, 'XstreamOne API');
+
+      for (const path of ['/movies', '/movie/his_girl_friday', '/watch/his_girl_friday', '/docs']) {
+        const page = await fetch(`${origin}${path}`);
+        assert.equal(page.status, 200, path);
+        assert.match(await page.text(), /<meta name="xso-token"/, path);
+      }
+
+      const stream = await fetch(`${origin}/api/v1/movies/his_girl_friday/stream?source=0&xso_token=${encodeURIComponent(tokenMatch[1])}`, { redirect: 'manual' });
+      assert.equal(stream.status, 302);
+      assert.match(stream.headers.get('location'), /^https:\/\/archive\.org\/download\//);
+      assert.equal((await stream.arrayBuffer()).byteLength, 0);
+
+      // Rewrite-destination fallback: /api/index.mjs behaves like /api (gated).
+      const rewritten = await fetch(`${origin}/api/index.mjs?probe=1`);
+      assert.equal(rewritten.status, 401);
+    } finally {
+      await new Promise((resolvePromise) => srv.close(resolvePromise));
+    }
   });
 });

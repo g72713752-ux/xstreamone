@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Builds data/catalog.json from Internet Archive public-domain / Creative Commons films.
+// Builds server/data/catalog.json from Internet Archive public-domain / Creative Commons films.
 // Only items carrying an explicit public-domain or Creative Commons license are admitted.
 import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
-const OUT = resolve(ROOT, 'data/catalog.json');
+const OUT = resolve(ROOT, 'server/data/catalog.json');
 
 const SEARCH = 'https://archive.org/advancedsearch.php';
 const META = 'https://archive.org/metadata/';

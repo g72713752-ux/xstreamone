@@ -1,0 +1,9 @@
+# Skip tests, docs and local secrets when uploading with the Vercel CLI.
+# (Git deployments already respect .gitignore.)
+test/
+.run/
+.env
+.env.*
+!.env.example
+.vercel/
+*.log

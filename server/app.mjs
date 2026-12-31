@@ -1,7 +1,8 @@
 import { createServer as createHttpServer } from 'node:http';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { join, resolve, extname, sep } from 'node:path';
+import { dirname, join, resolve, extname, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -43,9 +44,18 @@ const MIME = {
 };
 
 const CSP =
-  "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; " +
+  "default-src 'self'; img-src 'self' data: blob:; " +
+  "media-src 'self' blob: https://archive.org https://*.archive.org; " +
   "style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; " +
   "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+
+const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
+// The HTML shell and baked catalogue live under server/data so they ship with
+// the Vercel Function bundle (see vercel.json: includeFiles "server/data/**")
+// and are never served directly by the CDN without token injection.
+const DEFAULT_CATALOG_PATH = join(SERVER_DIR, 'data', 'catalog.json');
+const DEFAULT_TEMPLATE_PATH = join(SERVER_DIR, 'data', 'index.html');
+const DEFAULT_PUBLIC_DIR = join(SERVER_DIR, '..', 'public');
 
 function safeDecode(s) {
   try {
@@ -63,17 +73,25 @@ function clampInt(value, min, max, fallback) {
 
 export function createApp(options = {}) {
   const {
-    catalogPath,
-    publicDir,
+    catalogPath = DEFAULT_CATALOG_PATH,
+    publicDir = DEFAULT_PUBLIC_DIR,
+    templatePath = DEFAULT_TEMPLATE_PATH,
     fetchImpl = fetch,
     now = () => Date.now(),
     rateLimits = {},
+    securityHeaders = true,
+    // On Vercel the Function cannot proxy a whole film for 90+ minutes, so
+    // stream routes answer with a 302 to the archive.org CDN instead; locally
+    // (and on any long-running Node host) streams are proxied same-origin.
+    streamMode = process.env.XSTREAMONE_STREAM_MODE || (process.env.VERCEL ? 'redirect' : 'proxy'),
   } = options;
   if (!catalogPath) throw new Error('createApp requires catalogPath');
   if (!publicDir) throw new Error('createApp requires publicDir');
 
   const catalog = createCatalog(loadCatalogFile(catalogPath));
   const publicRoot = resolve(publicDir);
+  const shellPath = resolve(templatePath);
+  const redirectStreams = streamMode === 'redirect';
   const posterCache = new Map();
   const vttCache = new Map();
   const startedAt = now();
@@ -225,6 +243,7 @@ export function createApp(options = {}) {
   }
 
   function baseHeaders(res, req) {
+    if (!securityHeaders) return;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -315,6 +334,17 @@ export function createApp(options = {}) {
     const source = movie.sources[sourceIndex];
     if (!source || !/^https?:\/\//i.test(source.url)) {
       return sendError(req, res, 404, 'Stream source not found', 'SOURCE_NOT_FOUND');
+    }
+
+    if (redirectStreams) {
+      // Vercel/short-lived functions: let the browser stream from the archive
+      // CDN directly (Range requests, seeking and long playback keep working).
+      res.writeHead(302, {
+        Location: source.url,
+        'Cache-Control': 'no-store',
+        'Content-Length': '0',
+      });
+      return res.end();
     }
 
     const controller = new AbortController();
@@ -533,29 +563,35 @@ export function createApp(options = {}) {
       return res.end('Bad request');
     }
     const hasExt = Boolean(extname(decoded));
-    const relative = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
-    let filePath = resolve(publicRoot, relative);
-    if (filePath !== publicRoot && !filePath.startsWith(publicRoot + sep)) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('Forbidden');
-    }
-
+    // Film ids may contain dots (Night.Of.The.Living.Dead_1080p), so the
+    // detail/watch routes count as SPA routes even though extname() sees a suffix.
+    const isSpaIdRoute = /^\/(?:movie|watch)\/[^/]+$/.test(decoded);
+    // The app shell is the only HTML document: "/", direct /index.html and
+    // every SPA route render it (with a fresh page token).
+    const wantsDocument = decoded === '/' || decoded === '/index.html' || !hasExt || isSpaIdRoute;
     let body;
-    let servedPath = filePath;
-    try {
-      body = await readFile(filePath);
-    } catch {
-      if (hasExt) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-        return res.end('Not found');
-      }
-      // SPA fallback for client-side routes (/movies, /movie/:id, /watch/:id…)
-      servedPath = join(publicRoot, 'index.html');
+    let servedPath;
+    if (wantsDocument) {
+      servedPath = shellPath;
       try {
-        body = await readFile(servedPath);
+        body = await readFile(shellPath);
       } catch {
         res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
         return res.end('Missing index.html');
+      }
+    } else {
+      const relative = decoded.replace(/^\/+/, '');
+      const filePath = resolve(publicRoot, relative);
+      if (filePath !== publicRoot && !filePath.startsWith(publicRoot + sep)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('Forbidden');
+      }
+      servedPath = filePath;
+      try {
+        body = await readFile(filePath);
+      } catch {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('Not found');
       }
     }
 
@@ -571,7 +607,7 @@ export function createApp(options = {}) {
           : 'public, max-age=300';
 
     baseHeaders(res, req);
-    res.setHeader('Content-Security-Policy', CSP);
+    if (securityHeaders) res.setHeader('Content-Security-Policy', CSP);
     res.setHeader('Content-Type', type);
     res.setHeader('Cache-Control', cache);
     if (isHtml) {
