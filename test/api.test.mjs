@@ -273,6 +273,7 @@ let tempDir;
 let appCatalog;
 let catalogFixturePath;
 let sessionCookie = '';
+let pageToken = '';
 
 function cookieFrom(res) {
   const list = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie') || ''];
@@ -284,6 +285,13 @@ async function openSession(origin = base) {
   const res = await fetch(`${origin}/`);
   await res.arrayBuffer();
   return cookieFrom(res);
+}
+
+async function openPage(origin = base) {
+  const res = await fetch(`${origin}/`);
+  const html = await res.text();
+  const m = /<meta name="xso-token" content="([^"]+)">/.exec(html);
+  return { cookie: cookieFrom(res), token: m ? m[1] : '', html };
 }
 
 function apiFetch(pathOrUrl, init = {}, origin = base, cookie = sessionCookie) {
@@ -304,7 +312,9 @@ before(async () => {
   server = created.server;
   await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
   base = `http://127.0.0.1:${server.address().port}`;
-  sessionCookie = await openSession();
+  const shell = await openPage();
+  sessionCookie = shell.cookie;
+  pageToken = shell.token;
 });
 
 after(async () => {
@@ -740,9 +750,7 @@ describe('API protection', () => {
     assert.match(raw, /; SameSite=Strict/);
     assert.match(raw, /; Path=\//);
     assert.ok(!/; Secure/.test(raw), 'no Secure flag on plain HTTP');
-    const hint = cookies.find((c) => c.startsWith('xso_ready=')) || '';
-    assert.ok(hint, 'readable session hint cookie issued');
-    assert.ok(!/HttpOnly/.test(hint), 'hint cookie should be readable by the page');
+    assert.equal(cookies.length, 1, 'only the session cookie is set');
     await res.arrayBuffer();
 
     const https = await rawRequest('/', { headers: { 'X-Forwarded-Proto': 'https' } });
@@ -759,6 +767,42 @@ describe('API protection', () => {
       assert.equal(res.headers.get('access-control-allow-origin'), null, path);
       assert.equal(res.headers.get('cache-control'), 'no-store', path);
     }
+  });
+
+  test('API accepts the signed page token from the HTML shell without cookies', async () => {
+    assert.ok(pageToken && pageToken.includes('.'), 'page token embedded in shell');
+    const viaHeader = await fetch(`${base}/api/v1/health`, { headers: { 'X-Xso-Token': pageToken } });
+    assert.equal(viaHeader.status, 200);
+    assert.equal((await viaHeader.json()).name, 'XstreamOne API');
+    const media = await fetch(`${base}/api/v1/movies/Alpha_Adventure.1940/poster?xso_token=${encodeURIComponent(pageToken)}`);
+    assert.equal(media.status, 200);
+    await media.arrayBuffer();
+    const bad = await fetch(`${base}/api/v1/health`, { headers: { 'X-Xso-Token': `${pageToken}x` } });
+    assert.equal(bad.status, 401);
+    const cookieAsToken = await fetch(`${base}/api/v1/health`, { headers: { 'X-Xso-Token': sessionCookie.split('=')[1] } });
+    assert.equal(cookieAsToken.status, 401, 'session cookie is not accepted as an API token');
+  });
+
+  test('page token works through header-stripping, host-rewriting proxies', async () => {
+    // No Sec-Fetch-Site and a foreign Origin/Referer: a valid page token is
+    // enough, because the proxy may have stripped or rewritten those headers.
+    const res = await rawRequest('/api/v1/home', {
+      headers: {
+        Host: 'internal:4321',
+        Referer: 'https://preview.example/',
+        Origin: 'https://preview.example',
+        'X-Xso-Token': pageToken,
+      },
+    });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body.toString('utf8'));
+    assert.ok(Array.isArray(body.featured));
+  });
+
+  test('page token does not bypass explicit cross-site fetch metadata', async () => {
+    const res = await fetch(`${base}/api/v1/health`, { headers: { 'X-Xso-Token': pageToken, 'Sec-Fetch-Site': 'cross-site' } });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).code, 'CROSS_ORIGIN_BLOCKED');
   });
 
   test('forged or tampered session cookies are rejected', async () => {
@@ -813,7 +857,6 @@ describe('API protection', () => {
     assert.match(cookie, /; SameSite=None/);
     assert.match(cookie, /; Secure/);
     assert.match(cookie, /; HttpOnly/);
-    assert.match(cookie, /xso_ready=1; Path=\/; SameSite=None/);
   });
 
   test('API exposes no CORS headers, supports only GET/HEAD and has no public spec', async () => {
@@ -936,6 +979,7 @@ describe('web app & static files', () => {
     assert.match(String(res.headers.get('set-cookie')), /^xso_session=/);
     const html = await res.text();
     assert.match(html, /<title>XstreamOne/);
+    assert.match(html, /<meta name="xso-token" content="\d+\.[A-Za-z0-9_-]+">/, 'page token embedded');
     assert.ok(!/\/docs|\/api\//.test(html), 'the public shell does not advertise the internal API');
     assert.match(html, /<title>XstreamOne/);
     assert.match(html, /id="app"/);

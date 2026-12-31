@@ -11,6 +11,7 @@ import {
   saveProgressEntry,
   clearProgressEntry,
   posterUrl,
+  withToken,
 } from './core.js';
 
 const LANG_CODES = {
@@ -254,7 +255,7 @@ export function initPlayer({ movie, root, addCleanup }) {
       tr.kind = 'subtitles';
       tr.label = labels[i];
       tr.srclang = srclang(s.language);
-      tr.src = s.url;
+      tr.src = withToken(s.url);
       video.appendChild(tr);
     });
   }
@@ -471,7 +472,7 @@ export function initPlayer({ movie, root, addCleanup }) {
     shell.classList.remove('has-error', 'ended');
     shell.classList.add('buffering');
     updateSourceLabel();
-    video.src = s.streamUrl;
+    video.src = withToken(s.streamUrl);
     video.load();
   }
 
@@ -576,7 +577,7 @@ export function initPlayer({ movie, root, addCleanup }) {
           title: movie.title,
           artist: movie.director || 'XstreamOne',
           album: 'XstreamOne — public-domain cinema',
-          artwork: [{ src: new URL(movie.poster || posterUrl(movie.id), location.origin).href, sizes: '600x900' }],
+          artwork: [{ src: new URL(posterUrl(movie.id), location.origin).href, sizes: '600x900' }],
         });
       }
       const handlers = {
@@ -614,7 +615,7 @@ export function initPlayer({ movie, root, addCleanup }) {
       </div>
       ${related.length
         ? `<div class="p-endscreen-next">${related
-            .map((r) => `<a class="end-mini" href="/watch/${encodeURIComponent(r.id)}" data-link><img src="${esc(r.poster || posterUrl(r.id))}" alt="" loading="lazy"><span>${esc(r.title)}</span></a>`)
+            .map((r) => `<a class="end-mini" href="/watch/${encodeURIComponent(r.id)}" data-link><img src="${esc(posterUrl(r.id))}" alt="" loading="lazy"><span>${esc(r.title)}</span></a>`)
             .join('')}</div>`
         : ''}`;
   }

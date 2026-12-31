@@ -25,8 +25,8 @@ const { server } = createApp({
     resolve(ROOT, 'data/catalog.json'),
   publicDir: resolve(ROOT, 'public'),
   rateLimits: {
-    api: envNumber('API_RATE_LIMIT', 600),
-    media: envNumber('MEDIA_RATE_LIMIT', 240),
+    api: envNumber('API_RATE_LIMIT', 900),
+    media: envNumber('MEDIA_RATE_LIMIT', 2400),
   },
 });
 

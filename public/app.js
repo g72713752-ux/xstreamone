@@ -267,7 +267,7 @@ function cardHtml(movie, opts = {}) {
   const label = `${m.title}${m.year ? ` (${m.year})` : ''}`;
   return `<article class="card${opts.rank ? ' card-ranked' : ''}" data-movie="${id}">
     <div class="card-poster">
-      <img class="card-img" src="${esc(m.poster || posterUrl(m.id))}" alt="${title} artwork" loading="lazy" decoding="async" width="600" height="338">
+      <img class="card-img" src="${esc(posterUrl(m.id))}" alt="${title} artwork" loading="lazy" decoding="async" width="600" height="338">
       <div class="card-shade"></div>
       <div class="card-top">
         ${m.rating ? `<span class="card-rating">${icon('star')} ${Number(m.rating).toFixed(1)}</span>` : '<span></span>'}
@@ -446,7 +446,7 @@ function initHero(featured) {
     index = ((next % featured.length) + featured.length) % featured.length;
     const m = featured[index];
     const eid = encodeURIComponent(m.id);
-    bg.style.backgroundImage = `url("${m.backdrop || m.poster || posterUrl(m.id)}")`;
+    bg.style.backgroundImage = `url("${posterUrl(m.id)}")`;
     const saved = isSavedId(m.id);
     const p = getProgress(m.id);
     const resume = p && p.currentTime > 5 && (!p.duration || p.currentTime < p.duration - 20) ? p.currentTime : 0;
@@ -479,7 +479,7 @@ function initHero(featured) {
     if (card) {
       card.innerHTML = `
         <div class="hero-card-frame">
-          <img src="${esc(m.poster || posterUrl(m.id))}" alt="" width="600" height="338">
+          <img src="${esc(posterUrl(m.id))}" alt="" width="600" height="338">
           <span class="hero-card-stamp">Featured</span>
           <span class="hero-card-play" aria-hidden="true">${icon('play')}</span>
         </div>
@@ -965,7 +965,7 @@ async function renderDetail(seq, id) {
           </div>
           <aside class="detail-art" aria-hidden="true">
             <div class="detail-art-frame">
-              <img src="${esc(movie.poster || posterUrl(movie.id))}" alt="" width="600" height="338">
+              <img src="${esc(posterUrl(movie.id))}" alt="" width="600" height="338">
               <div class="detail-art-shade"></div>
               <span class="hero-card-stamp">Featured</span>
               <div class="detail-art-title">${esc(movie.title)}</div>
@@ -1052,7 +1052,7 @@ async function renderWatch(seq, id) {
       <button type="button" class="back-link" data-random-watch title="Play a random film">${icon('shuffle')} Surprise me</button>
     </div>
     <div class="player-shell" id="player-shell" tabindex="-1" aria-label="Video player: ${esc(movie.title)}">
-      <video id="video" playsinline preload="metadata" poster="${esc(movie.poster || posterUrl(movie.id))}"></video>
+      <video id="video" playsinline preload="metadata" poster="${esc(posterUrl(movie.id))}"></video>
       <div class="p-spinner" aria-hidden="true"></div>
       <div class="p-center"><button type="button" class="p-bigplay" id="p-bigplay" aria-label="Play">${icon('play')}</button></div>
       <div class="player-controls" id="player-controls">
@@ -1134,7 +1134,7 @@ async function renderWatch(seq, id) {
           ${related.length
             ? related
                 .map((r) => `<a class="upnext-item" href="/watch/${encodeURIComponent(r.id)}" data-link>
-                  <span class="upnext-thumb"><img src="${esc(r.poster || posterUrl(r.id))}" alt="" loading="lazy" width="600" height="338"><span class="play-dot">${icon('play')}</span></span>
+                  <span class="upnext-thumb"><img src="${esc(posterUrl(r.id))}" alt="" loading="lazy" width="600" height="338"><span class="play-dot">${icon('play')}</span></span>
                   <span class="upnext-text"><span class="upnext-name">${esc(r.title)}</span><span class="upnext-meta">${[r.year, (r.genres || [])[0], fmtRuntime(r.runtime)].filter(Boolean).map((x) => esc(x)).join(' · ')}</span></span>
                 </a>`)
                 .join('')

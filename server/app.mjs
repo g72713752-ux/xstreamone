@@ -10,9 +10,12 @@ import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
 const VERSION = '1.0.0';
 const UA = 'XstreamOne/1.0 (+public-domain catalogue demo)';
 const SESSION_COOKIE = 'xso_session';
-// Non-secret companion cookie the front-end can read to notice a missing
-// session (cached shell, cleared cookies) before firing an API request.
-const SESSION_HINT_COOKIE = 'xso_ready';
+// Signed, page-scoped token embedded in the HTML shell. It lets the site's own
+// JavaScript and media tags authenticate even when cookies or fetch-metadata
+// headers are unavailable (third-party iframes, cookie-blocking previews, or
+// reverse proxies that strip Sec-Fetch-* / rewrite Host).
+const API_TOKEN_HEADER = 'x-xso-token';
+const API_TOKEN_PARAM = 'xso_token';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const RATE_WINDOW_MS = 60 * 1000;
 
@@ -75,8 +78,8 @@ export function createApp(options = {}) {
   const vttCache = new Map();
   const startedAt = now();
   const sessionSecret = randomBytes(32);
-  const apiRateLimit = Number.isFinite(rateLimits.api) ? rateLimits.api : 600;
-  const mediaRateLimit = Number.isFinite(rateLimits.media) ? rateLimits.media : 240;
+  const apiRateLimit = Number.isFinite(rateLimits.api) ? rateLimits.api : 900;
+  const mediaRateLimit = Number.isFinite(rateLimits.media) ? rateLimits.media : 2400;
   const rateBuckets = new Map();
 
   /* ---------- same-origin session & request checks ---------- */
@@ -86,8 +89,33 @@ export function createApp(options = {}) {
     return String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
   }
 
+  function signValue(kind, issuedAt) {
+    return createHmac('sha256', sessionSecret).update(`xso-${kind}:${issuedAt}`).digest('base64url');
+  }
+
   function signSession(issuedAt) {
-    return createHmac('sha256', sessionSecret).update(`xso-session:${issuedAt}`).digest('base64url');
+    return signValue('session', issuedAt);
+  }
+
+  function signApiToken(issuedAt) {
+    return signValue('api', issuedAt);
+  }
+
+  function mintToken(sign) {
+    const issuedAt = now();
+    return `${issuedAt}.${sign(issuedAt)}`;
+  }
+
+  function isValidSignedToken(value, sign) {
+    if (!value) return false;
+    const dot = value.indexOf('.');
+    if (dot <= 0) return false;
+    const issuedAt = Number(value.slice(0, dot));
+    const signature = value.slice(dot + 1);
+    if (!Number.isFinite(issuedAt) || issuedAt > now() + 60_000 || now() - issuedAt > SESSION_TTL_MS) return false;
+    const expected = Buffer.from(sign(issuedAt));
+    const actual = Buffer.from(signature);
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
   }
 
   function isEmbeddedDocumentRequest(req) {
@@ -96,21 +124,16 @@ export function createApp(options = {}) {
     return ['iframe', 'frame', 'embed', 'object'].includes(dest) && (site === 'cross-site' || site === 'same-site');
   }
 
-  function sessionCookies(req) {
-    const issuedAt = now();
-    const token = `${issuedAt}.${signSession(issuedAt)}`;
+  function sessionCookie(req) {
+    const token = mintToken(signSession);
     // A page embedded in a cross-site iframe (for example a cloud IDE preview)
     // is a third-party context where SameSite=Strict cookies are never sent.
-    // Use SameSite=None + Secure there; same-origin and Sec-Fetch-Site checks
-    // still stop any cross-origin use of the API.
+    // Use SameSite=None + Secure there (the page token also covers this case).
     const embedded = isEmbeddedDocumentRequest(req);
     const sameSite = embedded ? 'None' : 'Strict';
     const secure = embedded || isSecureRequest(req) ? '; Secure' : '';
     const maxAge = Math.floor(SESSION_TTL_MS / 1000);
-    return [
-      `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAge}${secure}`,
-      `${SESSION_HINT_COOKIE}=1; Path=/; SameSite=${sameSite}; Max-Age=${maxAge}${secure}`,
-    ];
+    return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAge}${secure}`;
   }
 
   function readCookie(req, name) {
@@ -125,16 +148,17 @@ export function createApp(options = {}) {
   }
 
   function hasValidSession(req) {
-    const value = readCookie(req, SESSION_COOKIE);
-    if (!value) return false;
-    const dot = value.indexOf('.');
-    if (dot <= 0) return false;
-    const issuedAt = Number(value.slice(0, dot));
-    const signature = value.slice(dot + 1);
-    if (!Number.isFinite(issuedAt) || issuedAt > now() + 60_000 || now() - issuedAt > SESSION_TTL_MS) return false;
-    const expected = Buffer.from(signSession(issuedAt));
-    const actual = Buffer.from(signature);
-    return expected.length === actual.length && timingSafeEqual(expected, actual);
+    return isValidSignedToken(readCookie(req, SESSION_COOKIE), signSession);
+  }
+
+  function readApiToken(req, url) {
+    const header = req.headers[API_TOKEN_HEADER];
+    if (header) return String(Array.isArray(header) ? header[0] : header).trim();
+    return url.searchParams.get(API_TOKEN_PARAM) || '';
+  }
+
+  function hasValidApiToken(req, url) {
+    return isValidSignedToken(readApiToken(req, url), signApiToken);
   }
 
   // The API exists only for this website's own pages. Reject anything a browser
@@ -374,13 +398,26 @@ export function createApp(options = {}) {
     const sp = url.searchParams;
 
     // The API is private to the website: it is not a public API service.
-    // Requests must come from a page on this origin that holds a server-signed,
-    // HttpOnly, SameSite=Strict session cookie issued with the HTML shell.
-    if (!isSameOriginRequest(req)) {
+    // A request needs either the signed page token embedded in the HTML shell
+    // (sent as X-Xso-Token or ?xso_token=, which works in iframes, cookie-less
+    // previews and header-rewriting proxies) or the server-signed, HttpOnly,
+    // SameSite=Strict session cookie from the same origin.
+    const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    if (site && site !== 'same-origin' && site !== 'none') {
+      console.warn('[xstreamone] blocked cross-site API request:', pathname, `(sec-fetch-site=${site})`);
       return sendError(req, res, 403, 'Cross-origin requests are not allowed', 'CROSS_ORIGIN_BLOCKED');
     }
-    if (!hasValidSession(req)) {
-      return sendError(req, res, 401, 'Open the XstreamOne website to use its API', 'SESSION_REQUIRED');
+    const pageTokenOk = hasValidApiToken(req, url);
+    const cookieOk = hasValidSession(req);
+    if (!pageTokenOk) {
+      if (!isSameOriginRequest(req)) {
+        if (cookieOk) console.warn('[xstreamone] blocked cross-origin API request:', pathname);
+        return sendError(req, res, 403, 'Cross-origin requests are not allowed', 'CROSS_ORIGIN_BLOCKED');
+      }
+      if (!cookieOk) {
+        console.warn('[xstreamone] unauthorized API request:', pathname);
+        return sendError(req, res, 401, 'Open the XstreamOne website to use its API', 'SESSION_REQUIRED');
+      }
     }
     if (method !== 'GET' && method !== 'HEAD') {
       return sendError(req, res, 405, 'Method not allowed', 'METHOD_NOT_ALLOWED', { Allow: 'GET, HEAD' });
@@ -529,13 +566,27 @@ export function createApp(options = {}) {
       ? 'no-cache'
       : ext === '.woff2' || ext === '.woff' || ext === '.ttf'
         ? 'public, max-age=31536000, immutable'
-        : 'public, max-age=300';
+        : ext === '.js' || ext === '.mjs' || ext === '.css'
+          ? 'no-cache'
+          : 'public, max-age=300';
 
     baseHeaders(res, req);
     res.setHeader('Content-Security-Policy', CSP);
     res.setHeader('Content-Type', type);
     res.setHeader('Cache-Control', cache);
-    if (isHtml) res.setHeader('Set-Cookie', sessionCookies(req));
+    if (isHtml) {
+      res.setHeader('Set-Cookie', sessionCookie(req));
+      if (req.method !== 'HEAD') {
+        // Embed a fresh signed page token in the shell for this response.
+        const token = mintToken(signApiToken);
+        const meta = `<meta name="xso-token" content="${token}">`;
+        const html = body.toString('utf8');
+        const withToken = html.includes('</head>')
+          ? html.replace('</head>', `  ${meta}\n</head>`)
+          : `${html}\n${meta}\n`;
+        body = Buffer.from(withToken, 'utf8');
+      }
+    }
 
     const compressible = isHtml || ext === '.css' || ext === '.js' || ext === '.svg' || ext === '.json';
     if (compressible && /\bgzip\b/.test(String(req.headers['accept-encoding'] || '')) && body.length > 512) {

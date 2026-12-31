@@ -198,10 +198,53 @@ export function savePrefs(patch) {
   writeJSON(K.prefs, { ...loadPrefs(), ...patch });
 }
 
-/* ---------- catalogue helpers ---------- */
+/* ---------- catalogue helpers & page token ---------- */
+
+let apiToken = readMetaToken();
+
+function readMetaToken() {
+  try {
+    return document.querySelector('meta[name="xso-token"]')?.content || '';
+  } catch {
+    return '';
+  }
+}
+
+function storePageToken(html) {
+  const match = /<meta name="xso-token" content="([^"]+)"/.exec(html || '');
+  if (!match) return '';
+  apiToken = match[1];
+  try {
+    let el = document.querySelector('meta[name="xso-token"]');
+    if (!el) {
+      el = document.createElement('meta');
+      el.name = 'xso-token';
+      document.head.appendChild(el);
+    }
+    el.content = apiToken;
+  } catch {
+    // Keep the in-memory token even if the meta tag cannot be updated.
+  }
+  return apiToken;
+}
+
+// Append the signed page token to a same-origin API/media URL. Media tags
+// (<img>, <video>, <track>) cannot send custom headers, so they use the query
+// parameter; JSON fetches send X-Xso-Token instead.
+export function withToken(url) {
+  if (!url) return url;
+  try {
+    const u = new URL(url, location.href);
+    if (u.origin !== location.origin || !apiToken) return url;
+    u.searchParams.set('xso_token', apiToken);
+    return `${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    return url;
+  }
+}
 
 export function posterUrl(id) {
-  return `/api/v1/movies/${encodeURIComponent(id)}/poster`;
+  return withToken(`/api/v1/movies/${encodeURIComponent(id)}/poster`);
 }
 
 export function pickSummary(movie) {
@@ -215,7 +258,7 @@ export function pickSummary(movie) {
     runtime: Number(movie.runtime) || 0,
     rating: movie.rating != null && Number.isFinite(Number(movie.rating)) ? Number(movie.rating) : null,
     downloads: Number(movie.downloads) || 0,
-    poster: movie.poster || posterUrl(movie.id),
+    poster: posterUrl(movie.id),
     sourceCount: Number(movie.sourceCount ?? movie.sources?.length) || 0,
     hasSubtitles: Boolean(movie.hasSubtitles ?? (movie.subtitles?.length > 0)),
     license,
@@ -224,12 +267,14 @@ export function pickSummary(movie) {
 
 let sessionRefresh = null;
 
-// Re-open the site shell to obtain a fresh session cookie. Used when the
-// server restarted, the cookie expired or a preview iframe blocked it.
+// Re-open the site shell to get a fresh page token (and cookie). Used when the
+// server restarted, the token expired, or the page came from a cached shell.
 function refreshSiteSession() {
   if (!sessionRefresh) {
     sessionRefresh = fetch('/', { cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'text/html' } })
-      .catch(() => null)
+      .then((res) => (res.ok ? res.text() : ''))
+      .then((html) => storePageToken(html))
+      .catch(() => '')
       .finally(() => {
         sessionRefresh = null;
       });
@@ -239,8 +284,8 @@ function refreshSiteSession() {
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Poster/key-art images are plain <img> requests, so a stale session would leave
-// broken thumbnails. Refresh the session once and reload the failed image.
+// Poster/key-art images are plain <img> requests, so a stale token would leave
+// broken thumbnails. Refresh the token once and reload the failed image.
 if (typeof document !== 'undefined') {
   document.addEventListener('error', (event) => {
     const el = event.target;
@@ -249,41 +294,37 @@ if (typeof document !== 'undefined') {
     if (!src.includes('/api/v1/') || el.dataset.sessionRetry === '1') return;
     el.dataset.sessionRetry = '1';
     refreshSiteSession().then(() => {
-      el.src = src;
+      const next = withToken(src);
+      if (next && next !== el.src) el.src = next;
     });
   }, true);
-}
-
-function hasSessionHint() {
-  try {
-    return document.cookie.split(';').some((part) => part.trim().startsWith('xso_ready='));
-  } catch {
-    return true;
-  }
 }
 
 export async function apiGet(path, options = {}) {
   const url = path.startsWith('http') ? path : `${API}${path}`;
   let res;
-  let retried = false;
-  // Cached shell or cleared cookies: obtain a fresh session before the first
-  // call so the page never flashes an error screen or logs a stray 401.
-  if (!hasSessionHint()) await refreshSiteSession();
+  let networkRetried = false;
+  let authRetried = false;
+  if (!apiToken) await refreshSiteSession();
   for (;;) {
     try {
-      res = await fetch(url, {
-        headers: { Accept: 'application/json' },
+      const headers = { Accept: 'application/json' };
+      if (apiToken) headers['X-Xso-Token'] = apiToken;
+      // The token is sent both as a header and a query parameter so the call
+      // survives proxies that strip custom headers or cookies.
+      res = await fetch(withToken(url), {
+        headers,
         credentials: 'same-origin',
         signal: options.signal,
       });
     } catch (err) {
-      if (err?.name === 'AbortError' || retried) throw err;
+      if (err?.name === 'AbortError' || networkRetried) throw err;
       // One quick retry covers a server that is restarting or waking up.
-      retried = true;
+      networkRetried = true;
       await delay(350);
       continue;
     }
-    if (!retried && (res.status === 401 || res.status === 403)) {
+    if (!authRetried && (res.status === 401 || res.status === 403)) {
       let code = '';
       try {
         code = (await res.clone().json())?.code || '';
@@ -291,7 +332,7 @@ export async function apiGet(path, options = {}) {
         // Non-JSON body; fall through and report the HTTP error.
       }
       if (code === 'SESSION_REQUIRED' || code === 'CROSS_ORIGIN_BLOCKED') {
-        retried = true;
+        authRetried = true;
         await refreshSiteSession();
         continue;
       }
