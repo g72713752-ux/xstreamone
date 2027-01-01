@@ -4,6 +4,8 @@
 
 **XstreamOne** — *open cinema, beautifully streamed* — is a complete, self-contained movie streaming site and custom in-browser player for a curated catalogue of **public-domain and Creative Commons films**. Every film streams from its original Internet Archive source, with its licence shown on the page. No accounts, no ads, no tracking, no npm dependencies.
 
+**Live:** [xstreamone.vercel.app](https://xstreamone.vercel.app) · **Repo:** [github.com/g72713752-ux/xstreamone](https://github.com/g72713752-ux/xstreamone)
+
 > **A note on the source request.** The original brief referenced `yomovies.marketing`. That site distributes copyrighted films without a licence, so XstreamOne does **not** scrape, mirror, link to or stream from it. Instead, XstreamOne delivers the same feature set — hero carousel, trending and curated rails, genre browsing, search, filters, watchlist, continue watching, recommendations, multi-quality streaming, subtitle tracks, share links and random play — from legally redistributable films on the Internet Archive. Every catalogue item is admitted only if its archive metadata carries an explicit public-domain or Creative Commons licence URL.
 
 ---
