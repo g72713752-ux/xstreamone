@@ -2392,3 +2392,312 @@ describe('phisher and mega content API', () => {
     assert.equal('_score' in body, false);
   });
 });
+
+/* --------------------------------------------------------------------------
+   YoMovies adapter + routes (mocked yomovies2.lat / ymdl.store / moviesdl)
+   -------------------------------------------------------------------------- */
+
+const YM_POSTER = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(400, 9)]);
+const YM_HOME_HTML = `<!doctype html><html><body>
+<article class="y-card"><a href="/movie/download-king-2026-hindi-hd-480p-720p-1080p" class="y-poster"><img src="/img/t/kinghash.jpg?w=342&amp;v=2" alt="King poster"/><span class="y-q">WEB-DL</span></a><a href="/movie/download-king-2026-hindi-hd-480p-720p-1080p" class="y-title">Download <!-- -->King<!-- --> (<!-- -->2026<!-- -->) <!-- -->Hindi<!-- --> 480P | 720P | 1080P</a></article>
+<article class="y-card"><a href="/movie/download-matrix-2021-english-hdrip-480p-720p" class="y-poster"><img src="/img/t/matrixhash.jpg" alt="Matrix poster"/><span class="y-q">HDRip</span></a><a href="/movie/download-matrix-2021-english-hdrip-480p-720p" class="y-title">Download <!-- -->The Matrix<!-- --> (<!-- -->2021<!-- -->) <!-- -->English<!-- --> 480P | 720P</a></article>
+</body></html>`;
+
+const YM_KING_HTML = `<!doctype html><html><head>
+<script type="application/ld+json">${JSON.stringify({
+  '@context': 'https://schema.org',
+  '@type': 'Movie',
+  name: 'King',
+  image: 'https://image.tmdb.org/t/p/w500/kinghash.jpg',
+  description: 'Watch & download King (2026) Hindi on YoMovies.',
+  dateCreated: '2026-12-24',
+  genre: ['Action', 'Thriller'],
+  duration: 'PT6H15M',
+  director: { '@type': 'Person', name: 'Siddharth Anand' },
+  actor: [{ '@type': 'Person', name: 'Shah Rukh Khan' }],
+  inLanguage: 'Hindi',
+})}</script></head><body>
+<h1>Download King (2026) Hindi 480P | 720P | 1080P</h1>
+<ul class="y-info">
+<li><b>Release Year:</b> <span>2026</span></li>
+<li><b>Language:</b> <span>Hindi</span></li>
+<li><b>Quality:</b> <span>480P, 720P, 1080P</span></li>
+<li><b>Size:</b> <span>3.64 GB</span></li>
+<li><b>Format:</b> <span>MKV</span></li>
+</ul>
+<div class="y-dlrow"><span class="y-dlq">HD · WEB-DL [39 MB]</span><a href="https://ymdl.store/download/download-king-2026-hindi-hd-480p-720p-1080p?v=1" class="y-dlbtn">Download</a></div>
+<div class="y-dlrow"><span class="y-dlq">720P · WEB-DL [3.64 GB]</span><a href="https://ymdl.store/download/download-king-2026-hindi-hd-480p-720p-1080p?v=0" class="y-dlbtn">Download</a></div>
+</body></html>`;
+
+const YM_YMDL_HTML = `<!doctype html><html><body><a href="https://ymdl.store/go/tok-king-0" class="btn">Download</a></body></html>`;
+
+const YM_SIGNED_URL = 'https://dl1.moviesdl.site/dl/king-2026/king-2026-720p.mp4?md5=mockmd5&expires=1893456000';
+
+function yomoviesMockFetch(input, init = {}) {
+  const url = String(input && input.url ? input.url : input);
+  const method = String((init && init.method) || 'GET').toUpperCase();
+
+  if (url === 'https://yomovies.exchange/' || url === 'https://yomovies.marketing/') {
+    return Promise.resolve(new Response('origin down', { status: 521 }));
+  }
+  if (url === 'https://yomovies2.lat/') {
+    return Promise.resolve(new Response(YM_HOME_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } }));
+  }
+  if (url.startsWith('https://yomovies2.lat/?q=')) {
+    const q = (new URL(url).searchParams.get('q') || '').toLowerCase();
+    const html = q.includes('king') ? YM_HOME_HTML : (q.includes('matrix') ? YM_HOME_HTML.split('<article').slice(2).map((p) => `<article${p}`).join('') : '<html><body></body></html>');
+    return Promise.resolve(new Response(html, { status: 200, headers: { 'Content-Type': 'text/html' } }));
+  }
+  if (url === 'https://yomovies2.lat/movie/download-king-2026-hindi-hd-480p-720p-1080p') {
+    return Promise.resolve(new Response(YM_KING_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } }));
+  }
+  if (url.startsWith('https://ymdl.store/download/')) {
+    return Promise.resolve(new Response(YM_YMDL_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } }));
+  }
+  if (url === 'https://ymdl.store/go/tok-king-0') {
+    return Promise.resolve(new Response('', { status: 302, headers: { Location: 'https://go.moviesdl.site/d/king-2026/king-2026-720p.mp4' } }));
+  }
+  if (url === 'https://go.moviesdl.site/d/king-2026/king-2026-720p.mp4') {
+    return Promise.resolve(new Response('', { status: 302, headers: { Location: YM_SIGNED_URL } }));
+  }
+  if (url === YM_SIGNED_URL) {
+    const range = (init && init.headers && (init.headers.Range || init.headers.range)) || '';
+    const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+    if (m) {
+      const start = Number(m[1]);
+      const end = Math.min(VIDEO.length - 1, Number(m[2]));
+      const chunk = VIDEO.subarray(start, end + 1);
+      return Promise.resolve(new Response(method === 'HEAD' ? null : chunk, {
+        status: 206,
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Length': String(chunk.length),
+          'Content-Range': `bytes ${start}-${end}/${VIDEO.length}`,
+          'Accept-Ranges': 'bytes',
+        },
+      }));
+    }
+    return Promise.resolve(new Response(VIDEO, {
+      status: 200,
+      headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(VIDEO.length) },
+    }));
+  }
+  if (url.startsWith('https://image.tmdb.org/t/p/w500/')) {
+    return Promise.resolve(new Response(YM_POSTER, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }));
+  }
+  return Promise.resolve(new Response('not found', { status: 404 }));
+}
+
+describe('yomovies content API', () => {
+  let ymServer;
+  let ymBase;
+  let ymCookie;
+
+  function ymGet(path, init = {}, cookie = ymCookie) {
+    return apiFetch(path, init, ymBase, cookie);
+  }
+
+  before(async () => {
+    const created = createApp({
+      catalogPath: catalogFixturePath,
+      publicDir: PUBLIC_DIR,
+      fetchImpl: yomoviesMockFetch,
+      reposFetchImpl: reposMockFetch,
+      sourcesFetchImpl: sourcesMockFetch,
+      phisherFetchImpl: phisherMockFetch,
+      yomoviesFetchImpl: yomoviesMockFetch,
+    });
+    ymServer = created.server;
+    await new Promise((resolvePromise) => ymServer.listen(0, '127.0.0.1', resolvePromise));
+    ymBase = `http://127.0.0.1:${ymServer.address().port}`;
+    const shell = await openPage(ymBase);
+    ymCookie = shell.cookie;
+  });
+
+  after(async () => {
+    await new Promise((resolvePromise) => ymServer.close(resolvePromise));
+  });
+
+  test('YoMovies routes stay behind the same-origin session gate', async () => {
+    const res = await ymGet('/api/v1/sources/yomovies/home', {}, '');
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).code, 'SESSION_REQUIRED');
+    const stream = await ymGet('/api/v1/sources/yomovies/stream/download-king-2026-hindi-hd-480p-720p-1080p?v=0', {}, '');
+    assert.equal(stream.status, 401);
+  });
+
+  test('GET /api/v1/sources/yomovies/home parses cards and falls back past dead aliases', async () => {
+    const res = await ymGet('/api/v1/sources/yomovies/home?limit=10');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.provider, 'yomovies');
+    assert.equal(body.items.length, 2);
+    const first = body.items[0];
+    assert.equal(first.id, 'yomovies:download-king-2026-hindi-hd-480p-720p-1080p');
+    assert.equal(first.title, 'King');
+    assert.equal(first.year, 2026);
+    assert.equal(first.qualityLabel, 'WEB-DL');
+    assert.equal(first.poster, 'https://image.tmdb.org/t/p/w500/kinghash.jpg');
+    const second = body.items[1];
+    assert.equal(second.title, 'The Matrix');
+    assert.equal(second.year, 2021);
+  });
+
+  test('GET /api/v1/sources/yomovies/search filters the query', async () => {
+    const res = await ymGet('/api/v1/sources/yomovies/search?q=matrix');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.q, 'matrix');
+    assert.deepEqual(body.items.map((i) => i.title), ['The Matrix']);
+    const missing = await ymGet('/api/v1/sources/yomovies/search');
+    assert.equal(missing.status, 400);
+    assert.equal((await missing.json()).code, 'MISSING_QUERY');
+  });
+
+  test('GET /api/v1/sources/yomovies/movie/:slug returns parsed detail and ranked variants', async () => {
+    const res = await ymGet('/api/v1/sources/yomovies/movie/download-king-2026-hindi-hd-480p-720p-1080p');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.title, 'King');
+    assert.equal(body.year, 2026);
+    assert.equal(body.runtime, 375);
+    assert.deepEqual(body.genres, ['Action', 'Thriller']);
+    assert.equal(body.director, 'Siddharth Anand');
+    assert.equal(body.language, 'Hindi');
+    assert.equal(body.variants.length, 2);
+    assert.deepEqual(body.variants.map((v) => v.v), [0, 1]);
+    assert.deepEqual(body.variants.map((v) => v.label), ['720P · WEB-DL · 3.64 GB', 'HD · WEB-DL · 39 MB']);
+    assert.equal(body.variants[0].height, 720);
+    assert.equal(body.variants[1].height, 0);
+    assert.equal(body.sources.length, 2);
+    assert.equal(body.sources[0].streamUrl, '/api/v1/sources/yomovies/stream/download-king-2026-hindi-hd-480p-720p-1080p?v=0');
+    const bad = await ymGet('/api/v1/sources/yomovies/movie/Bad%20Slug');
+    assert.equal(bad.status, 400);
+  });
+
+  test('GET /api/v1/movies/yomovies:<slug> shapes a playable movie and poster', async () => {
+    const res = await ymGet('/api/v1/movies/yomovies%3Adownload-king-2026-hindi-hd-480p-720p-1080p');
+    assert.equal(res.status, 200);
+    const movie = await res.json();
+    assert.equal(movie.id, 'yomovies:download-king-2026-hindi-hd-480p-720p-1080p');
+    assert.equal(movie.provider, 'yomovies');
+    assert.equal(movie.sourceCount, 2);
+    assert.equal(movie.sources[0].height, 720);
+    assert.equal('playMode' in movie.sources[0], false);
+    assert.match(movie.poster, /^\/api\/v1\/sources\/image\?u=/);
+
+    const poster = await ymGet('/api/v1/movies/yomovies%3Adownload-king-2026-hindi-hd-480p-720p-1080p/poster');
+    assert.equal(poster.status, 200);
+    assert.equal(poster.headers.get('content-type'), 'image/jpeg');
+    assert.deepEqual(Buffer.from(await poster.arrayBuffer()), YM_POSTER);
+
+    const missing = await ymGet('/api/v1/movies/yomovies%3Aunknown-slug');
+    assert.equal(missing.status, 502);
+    assert.equal((await missing.json()).code, 'SOURCE_UNAVAILABLE');
+  });
+
+  test('GET /api/v1/sources/yomovies/stream/:slug proxies Range bytes from the signed CDN URL', async () => {
+    const res = await ymGet('/api/v1/sources/yomovies/stream/download-king-2026-hindi-hd-480p-720p-1080p?v=0', {
+      headers: { Range: 'bytes=0-1023' },
+    });
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get('content-type'), 'video/mp4');
+    assert.equal(res.headers.get('accept-ranges'), 'bytes');
+    assert.equal(res.headers.get('content-range'), `bytes 0-1023/${VIDEO.length}`);
+    const body = Buffer.from(await res.arrayBuffer());
+    assert.equal(body.length, 1024);
+    assert.deepEqual(body, VIDEO.subarray(0, 1024));
+
+    const head = await ymGet('/api/v1/sources/yomovies/stream/download-king-2026-hindi-hd-480p-720p-1080p?v=0', { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-type'), 'video/mp4');
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+  });
+
+  test('Redirect stream mode answers 302 to the signed moviesdl URL', async () => {
+    const created = createApp({
+      catalogPath: catalogFixturePath,
+      publicDir: PUBLIC_DIR,
+      fetchImpl: yomoviesMockFetch,
+      reposFetchImpl: reposMockFetch,
+      sourcesFetchImpl: sourcesMockFetch,
+      phisherFetchImpl: phisherMockFetch,
+      yomoviesFetchImpl: yomoviesMockFetch,
+      streamMode: 'redirect',
+    });
+    const redirectServer = created.server;
+    await new Promise((resolvePromise) => redirectServer.listen(0, '127.0.0.1', resolvePromise));
+    const redirectBase = `http://127.0.0.1:${redirectServer.address().port}`;
+    try {
+      const shell = await openPage(redirectBase);
+      const res = await apiFetch(
+        '/api/v1/sources/yomovies/stream/download-king-2026-hindi-hd-480p-720p-1080p?v=0',
+        { redirect: 'manual' },
+        redirectBase,
+        shell.cookie,
+      );
+      assert.equal(res.status, 302);
+      assert.equal(res.headers.get('location'), YM_SIGNED_URL);
+    } finally {
+      await new Promise((resolvePromise) => redirectServer.close(resolvePromise));
+    }
+  });
+
+  test('YoMovies appears in the unified catalogue and Mega Repository sections', async () => {
+    const catalog = await ymGet('/api/v1/catalog?limit=40');
+    assert.equal(catalog.status, 200);
+    const body = await catalog.json();
+    const yomovies = body.items.filter((i) => i.source === 'yomovies');
+    assert.equal(yomovies.length, 2);
+    assert.equal(yomovies[0].sourceLabel, 'YoMovies');
+    assert.equal(body.sources.some((s) => s.key === 'yomovies' && s.count === 2), true);
+
+    const meta = await (await ymGet('/api/v1/catalog/meta')).json();
+    assert.equal(meta.sources.some((s) => s.key === 'yomovies' && s.label === 'YoMovies' && s.live === true), true);
+
+    const search = await (await ymGet('/api/v1/catalog?q=king')).json();
+    assert.ok(search.items.some((i) => i.id === 'yomovies:download-king-2026-hindi-hd-480p-720p-1080p'));
+
+    const mega = await (await ymGet('/api/v1/sources/mega/home?limit=6')).json();
+    assert.equal(mega.sections.some((s) => s.key === 'yomovies' && s.items.length === 2), true);
+
+    const detail = await ymGet('/api/v1/sources/mega/movie/yomovies%3Adownload-king-2026-hindi-hd-480p-720p-1080p');
+    assert.equal(detail.status, 200);
+    assert.equal((await detail.json()).sourceCount, 2);
+  });
+});
+
+describe('netmirror relay fallback', () => {
+  test('falls back to r.jina.ai when direct NewTV requests return 403 HTML', async () => {
+    const { createSources } = await import('../server/sources.mjs');
+    const calls = [];
+    const relayJson = JSON.stringify({
+      post: [{ cate: 'Top Movies', ids: '70000001', row: 'h' }],
+      imgcdn_v: 'https://mock-cdn.example/poster/v/------------------.jpg',
+      img_referer: 'https://mock-referer.example',
+    });
+    const mockFetch = (input) => {
+      const url = String(input && input.url ? input.url : input);
+      calls.push(url);
+      if (url.endsWith('/checknewtv.php')) {
+        return Promise.resolve(new Response(JSON.stringify({ token_hash: Buffer.from('https://mock-newtv.example').toString('base64') }), { status: 200 }));
+      }
+      if (url.startsWith('https://mock-newtv.example/')) {
+        return Promise.resolve(new Response('<!doctype html><title>Page Not Found</title>', { status: 403, headers: { 'Content-Type': 'text/html' } }));
+      }
+      if (url === 'https://r.jina.ai/https://mock-newtv.example/newtv/main.php') {
+        return Promise.resolve(new Response(`Title: \n\nURL Source: https://mock-newtv.example/newtv/main.php\n\nMarkdown Content:\n${relayJson}`, { status: 200 }));
+      }
+      if (url === 'https://r.jina.ai/https://mock-newtv.example/newtv/post.php?id=70000001') {
+        const post = JSON.stringify({ title: 'Mock Hero', year: '2024', genre: 'Action, Drama', desc: 'A mocked movie.', runtime: '1h 52m', type: 'm' });
+        return Promise.resolve(new Response(`Title: \n\nURL Source: https://mock-newtv.example/newtv/post.php?id=70000001\n\nMarkdown Content:\n${post}`, { status: 200 }));
+      }
+      return Promise.resolve(new Response('not found', { status: 404 }));
+    };
+    const sources = createSources({ fetchImpl: mockFetch });
+    const home = await sources.home({ ott: 'nf', limit: 8 });
+    assert.equal(home.items.length, 1);
+    assert.equal(home.items[0].id, 'netmirror:nf:70000001');
+    assert.ok(calls.some((u) => u === 'https://r.jina.ai/https://mock-newtv.example/newtv/main.php'));
+  });
+});

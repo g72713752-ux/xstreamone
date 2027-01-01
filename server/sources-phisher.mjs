@@ -633,7 +633,7 @@ export function createPhisherSources(options = {}) {
 // it aggregates the live content backends behind the repositories wired into
 // XstreamOne — NetMirror (every OTT section) and the Phisher Repo adapters —
 // into one feed.
-export function createMegaSources({ netmirror, phisher, now = () => Date.now() } = {}) {
+export function createMegaSources({ netmirror, phisher, yomovies, now = () => Date.now() } = {}) {
   const TTL_MS = 15 * 60 * 1000;
   const cache = new Map();
   const otts = Object.keys(NETMIRROR_OTTS);
@@ -643,11 +643,16 @@ export function createMegaSources({ netmirror, phisher, now = () => Date.now() }
     const key = `home:${max}`;
     const cached = cache.get(key);
     if (cached && now() - cached.at < TTL_MS) return cached.value;
-    const [nmSettled, ph] = await Promise.all([
+    const [nmSettled, ph, ym] = await Promise.all([
       Promise.allSettled(otts.map((ott) => netmirror.home({ ott, limit: max }))),
       Promise.resolve()
         .then(() => phisher.home({ provider: 'all', limit: max }))
         .catch(() => null),
+      yomovies
+        ? Promise.resolve()
+            .then(() => yomovies.home({ limit: max }))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
     const sections = [];
     nmSettled.forEach((res, i) => {
@@ -665,6 +670,9 @@ export function createMegaSources({ netmirror, phisher, now = () => Date.now() }
       for (const s of ph.sections) {
         sections.push({ key: `phisher-${s.key}`, label: `Phisher · ${s.label}`, items: s.items });
       }
+    }
+    if (ym && Array.isArray(ym.items) && ym.items.length) {
+      sections.push({ key: 'yomovies', label: 'YoMovies', items: ym.items.slice(0, max) });
     }
     if (!sections.length) throw new Error('No Mega source returned content');
     // Round-robin across sections so every backend is represented up front.
@@ -697,11 +705,16 @@ export function createMegaSources({ netmirror, phisher, now = () => Date.now() }
     const query = String(q || '').trim();
     if (!query) throw new Error('Missing search query');
     const max = clampInt(limit, 1, 48, 24);
-    const [nmSettled, ph] = await Promise.all([
+    const [nmSettled, ph, ym] = await Promise.all([
       Promise.allSettled(otts.map((ott) => netmirror.search({ q: query, ott, limit: max }))),
       Promise.resolve()
         .then(() => phisher.search({ q: query, provider: 'all', limit: max }))
         .catch(() => null),
+      yomovies
+        ? Promise.resolve()
+            .then(() => yomovies.search({ q: query, limit: max }))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
     const batches = [];
     nmSettled.forEach((res) => {
@@ -710,6 +723,7 @@ export function createMegaSources({ netmirror, phisher, now = () => Date.now() }
       }
     });
     if (ph && Array.isArray(ph.items)) batches.push(ph.items);
+    if (ym && Array.isArray(ym.items)) batches.push(ym.items);
     const items = [];
     const seen = new Set();
     for (let i = 0; items.length < max; i++) {

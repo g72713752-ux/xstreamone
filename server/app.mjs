@@ -10,6 +10,7 @@ import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
 import { createRepos } from './repos.mjs';
 import { createSources } from './sources.mjs';
 import { createPhisherSources, createMegaSources } from './sources-phisher.mjs';
+import { createYoMoviesSources } from './sources-yomovies.mjs';
 import { createUnifiedCatalog } from './unified.mjs';
 
 const VERSION = '1.0.0';
@@ -47,9 +48,12 @@ const MIME = {
   '.map': 'application/json; charset=utf-8',
 };
 
+const YOMOVIES_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
 const CSP =
   "default-src 'self'; img-src 'self' data: blob:; " +
-  "media-src 'self' blob: https://archive.org https://*.archive.org; " +
+  "media-src 'self' blob: https://archive.org https://*.archive.org https://*.moviesdl.site; " +
   "style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; " +
   "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; " +
   "form-action 'self'; object-src 'none'";
@@ -99,6 +103,8 @@ export function createApp(options = {}) {
     sourcesFetchImpl = fetchImpl,
     // Phisher Repo content adapters (AniPm, YTS): fetched server-side.
     phisherFetchImpl = fetchImpl,
+    // YoMovies content adapter (yomovies2.lat + ymdl.store): fetched server-side.
+    yomoviesFetchImpl = fetchImpl,
   } = options;
   if (!catalogPath) throw new Error('createApp requires catalogPath');
   if (!publicDir) throw new Error('createApp requires publicDir');
@@ -112,8 +118,9 @@ export function createApp(options = {}) {
   repos.warm();
   const sources = createSources({ fetchImpl: sourcesFetchImpl, now });
   const phisher = createPhisherSources({ fetchImpl: phisherFetchImpl, now });
-  const mega = createMegaSources({ netmirror: sources, phisher, now });
-  const unified = createUnifiedCatalog({ catalog, sources, phisher, now });
+  const yomovies = createYoMoviesSources({ fetchImpl: yomoviesFetchImpl, now });
+  const mega = createMegaSources({ netmirror: sources, phisher, yomovies, now });
+  const unified = createUnifiedCatalog({ catalog, sources, phisher, yomovies, now });
   const publicRoot = resolve(publicDir);
   const shellPath = resolve(templatePath);
   const redirectStreams = streamMode === 'redirect';
@@ -359,6 +366,15 @@ export function createApp(options = {}) {
         const item = await phisher.movieById(id);
         posterUrl = String(item.poster || '');
         posterReferer = String(item.posterReferer || '');
+        posterTitle = String(item.title || '');
+      } catch {
+        // Serve the generated placeholder poster below.
+      }
+    }
+    if (!movie && id.startsWith('yomovies:')) {
+      try {
+        const item = await yomovies.movieById(id);
+        posterUrl = String(item.poster || '');
         posterTitle = String(item.title || '');
       } catch {
         // Serve the generated placeholder poster below.
@@ -673,6 +689,102 @@ export function createApp(options = {}) {
     };
   }
 
+  // YoMovies rows resolve to direct MP4 files through ymdl.store/moviesdl.site,
+  // so the sources have no playMode and the in-app <video> element plays them.
+  async function shapeYomoviesMovie(id) {
+    const item = await yomovies.movieById(id);
+    const list = yomovies.sourcesFor(item);
+    const posterSrc = item.poster ? `/api/v1/sources/image?u=${encodeURIComponent(item.poster)}` : '';
+    return {
+      id,
+      title: item.title,
+      year: item.year,
+      genres: item.genres || [],
+      runtime: item.runtime,
+      rating: item.rating,
+      downloads: 0,
+      poster: posterSrc,
+      backdrop: posterSrc,
+      sourceCount: list.length,
+      hasSubtitles: false,
+      license: item.license,
+      synopsis: item.synopsis,
+      director: item.director,
+      sourceUrl: item.sourceUrl,
+      added: null,
+      kind: 'movie',
+      episodes: [],
+      seasons: [],
+      sources: list,
+      subtitles: [],
+      related: [],
+      provider: 'yomovies',
+      providerLabel: 'YoMovies',
+    };
+  }
+
+  // Proxies (local/long-running hosts) forward Range headers so seeking works;
+  // on Vercel the function answers 302 to the freshly signed moviesdl CDN URL.
+  async function handleYomoviesStream(req, res, slug, vRaw) {
+    const variant = clampInt(vRaw, 0, 50, 0);
+    let resolved;
+    try {
+      resolved = await yomovies.resolveStream(slug, variant);
+    } catch (err) {
+      return upstreamError(req, res, 'YoMovies stream unavailable', err);
+    }
+    if (redirectStreams) {
+      res.writeHead(302, {
+        Location: resolved.url,
+        'Cache-Control': 'no-store',
+        'Content-Length': '0',
+      });
+      return res.end();
+    }
+
+    const controller = new AbortController();
+    const headers = { 'User-Agent': YOMOVIES_UA, Accept: '*/*', Referer: 'https://ymdl.store/' };
+    if (req.headers.range) headers.Range = req.headers.range;
+    res.on('close', () => {
+      if (!res.writableFinished) controller.abort();
+    });
+
+    let upstream;
+    try {
+      upstream = await fetchImpl(resolved.url, {
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+    } catch {
+      if (res.headersSent) return res.destroy();
+      return sendError(req, res, 502, 'Upstream stream unavailable', 'UPSTREAM_UNAVAILABLE');
+    }
+    if (!upstream.ok && upstream.status !== 206 && upstream.status !== 416) {
+      return sendError(req, res, 502, `Upstream stream returned HTTP ${upstream.status}`, 'UPSTREAM_UNAVAILABLE');
+    }
+    const out = {
+      'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=3600',
+    };
+    for (const name of ['content-length', 'content-range', 'last-modified', 'etag']) {
+      const value = upstream.headers.get(name);
+      if (value) out[name.replace(/(^|-)([a-z])/g, (_, p, c) => p + c.toUpperCase())] = value;
+    }
+    res.writeHead(upstream.status === 206 ? 206 : upstream.status === 416 ? 416 : 200, out);
+    if (req.method === 'HEAD' || !upstream.body) {
+      res.end();
+      return;
+    }
+    try {
+      await pipeline(Readable.fromWeb(upstream.body), res);
+    } catch {
+      if (!res.destroyed) res.destroy();
+    }
+  }
+
   async function handleApi(req, res, url) {
     baseHeaders(res, req);
     const method = req.method || 'GET';
@@ -708,7 +820,7 @@ export function createApp(options = {}) {
     const isMedia =
       /^\/api\/v1\/movies\/[^/]+\/(stream|poster|subtitles\/\d+\.vtt)$/.test(pathname) ||
       /^\/api\/v1\/repos\/icons\/[^/]+$/.test(pathname) ||
-      /^\/api\/v1\/sources\/(netmirror\/(stream|hls|hls-seg)\/[^/]+|image|phisher\/stream\/[^/]+\/[^/]+)$/.test(pathname);
+      /^\/api\/v1\/sources\/(netmirror\/(stream|hls|hls-seg)\/[^/]+|image|phisher\/stream\/[^/]+\/[^/]+|yomovies\/stream\/[^/]+)$/.test(pathname);
     const rate = takeRateLimit(req, isMedia ? 'media' : 'api', isMedia ? mediaRateLimit : apiRateLimit);
     if (!rate.ok) {
       return sendError(req, res, 429, 'Too many requests', 'RATE_LIMITED', { 'Retry-After': String(rate.retryAfter) });
@@ -773,6 +885,14 @@ export function createApp(options = {}) {
           return sendJson(req, res, 200, await shapePhisherMovie(id));
         } catch (err) {
           return upstreamError(req, res, 'Phisher Repo details unavailable', err);
+        }
+      }
+      // YoMovies content ids (yomovies:<slug>).
+      if (id.startsWith('yomovies:')) {
+        try {
+          return sendJson(req, res, 200, await shapeYomoviesMovie(id));
+        } catch (err) {
+          return upstreamError(req, res, 'YoMovies details unavailable', err);
         }
       }
       return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
@@ -1034,6 +1154,56 @@ export function createApp(options = {}) {
       }
     }
 
+    // ---- YoMovies content routes (yomovies2.lat + ymdl.store, server-side) ----
+    if (pathname === '/api/v1/sources/yomovies/home') {
+      try {
+        return sendJson(
+          req,
+          res,
+          200,
+          await yomovies.home({
+            limit: clampInt(sp.get('limit'), 1, 60, 24),
+            page: clampInt(sp.get('page'), 1, 500, 1),
+          }),
+        );
+      } catch (err) {
+        return upstreamError(req, res, 'YoMovies feed unavailable', err);
+      }
+    }
+    if (pathname === '/api/v1/sources/yomovies/search') {
+      const q = String(sp.get('q') || '').trim();
+      if (!q) return sendError(req, res, 400, 'Missing required query parameter: q', 'MISSING_QUERY');
+      try {
+        return sendJson(
+          req,
+          res,
+          200,
+          await yomovies.search({ q, limit: clampInt(sp.get('limit'), 1, 48, 24) }),
+        );
+      } catch (err) {
+        return upstreamError(req, res, 'YoMovies search unavailable', err);
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/yomovies\/movie\/([^/]+)$/);
+    if (m) {
+      const slug = safeDecode(m[1]);
+      if (!slug || !/^[a-z0-9][a-z0-9-]*$/i.test(slug)) {
+        return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      }
+      try {
+        const item = await yomovies.movie(slug);
+        return sendJson(req, res, 200, { ...item, sources: yomovies.sourcesFor(item) });
+      } catch (err) {
+        return upstreamError(req, res, 'YoMovies details unavailable', err);
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/yomovies\/stream\/([^/]+)$/);
+    if (m) {
+      const slug = safeDecode(m[1]);
+      if (!slug) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      return handleYomoviesStream(req, res, slug, sp.get('v'));
+    }
+
     // ---- Mega Repository content routes (aggregates the backends above) ----
     if (pathname === '/api/v1/sources/mega/home') {
       try {
@@ -1065,6 +1235,13 @@ export function createApp(options = {}) {
       if (/^phisher:[a-z0-9]+:.+$/i.test(id)) {
         try {
           return sendJson(req, res, 200, await shapePhisherMovie(id));
+        } catch (err) {
+          return upstreamError(req, res, 'Mega Repository details unavailable', err);
+        }
+      }
+      if (id.startsWith('yomovies:')) {
+        try {
+          return sendJson(req, res, 200, await shapeYomoviesMovie(id));
         } catch (err) {
           return upstreamError(req, res, 'Mega Repository details unavailable', err);
         }

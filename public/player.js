@@ -43,15 +43,25 @@ function srclang(language) {
 
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 
+function sourceHeight(source) {
+  const explicit = Number(source && source.height);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  const match = /(\d{3,4})\s*p\b/i.exec(String((source && source.label) || ''));
+  return match ? Number(match[1]) : 0;
+}
+
 function pickDefaultSource(sources) {
-  // Prefer a middle quality for a fast first frame, then fall back gracefully.
-  for (const label of ['480p', '720p', '360p', '240p', '1080p']) {
-    const i = sources.findIndex((s) => String(s.label || '').toLowerCase() === label);
+  // Prefer a middle quality for a fast first frame. Labels can read
+  // "720P · WEB-DL · 3.64 GB", so match the resolution token anywhere in the
+  // label, then fall back to the explicit height field.
+  const prefs = [720, 480, 1080, 360, 240];
+  for (const wanted of prefs) {
+    const i = sources.findIndex((s) => sourceHeight(s) === wanted);
     if (i >= 0) return i;
   }
   let best = 0;
   sources.forEach((s, i) => {
-    if ((Number(s.height) || 0) > (Number(sources[best].height) || 0)) best = i;
+    if (sourceHeight(s) > sourceHeight(sources[best])) best = i;
   });
   return best;
 }
@@ -610,19 +620,40 @@ export function initPlayer({ movie, root, addCleanup }) {
     }
   }
 
+  function nextHealthySource() {
+    for (let step = 1; step <= sources.length; step++) {
+      const idx = (sourceIndex + step) % sources.length;
+      if (!failedSources.has(idx)) return idx;
+    }
+    return -1;
+  }
+
   function showPlaybackError(message) {
     shell.classList.remove('buffering');
     shell.classList.add('has-error');
     paintPlayState();
-    if (message) els.errorMsg.textContent = message;
     const s = sources[sourceIndex];
     els.errorMsg.textContent = message || `The ${s.label} stream didn’t load — the archive may be briefly unreachable. Retry, or switch to another source.`;
-    els.nextSource.hidden = !sources.some((_, i) => i !== sourceIndex && !failedSources.has(i));
+    els.nextSource.hidden = nextHealthySource() < 0;
     if (!errorNotified) {
       errorNotified = true;
       toast('Stream interrupted — retrying is usually enough', 'error', 'info');
     }
     wake();
+  }
+
+  // A dead source should not stall playback when another source is healthy:
+  // mark it failed and move to the next untried one before showing the error.
+  function handleSourceFailure() {
+    failedSources.add(sourceIndex);
+    const next = nextHealthySource();
+    if (next >= 0) {
+      errorNotified = false;
+      shell.classList.remove('has-error');
+      loadSource(next, { startAt: currentPlaybackTime(), autoplay: true });
+      return;
+    }
+    showPlaybackError();
   }
 
   // NetMirror streams are HLS (m3u8). Chromium advertises canPlayType for HLS
@@ -677,8 +708,7 @@ export function initPlayer({ movie, root, addCleanup }) {
             inst.recoverMediaError();
             return;
           }
-          failedSources.add(sourceIndex);
-          showPlaybackError();
+          handleSourceFailure();
         });
         inst.loadSource(url);
         inst.attachMedia(video);
@@ -722,6 +752,7 @@ export function initPlayer({ movie, root, addCleanup }) {
   function retryPlayback() {
     shell.classList.remove('has-error');
     errorNotified = false;
+    failedSources.delete(sourceIndex);
     loadSource(sourceIndex, { startAt: currentPlaybackTime(), autoplay: true });
   }
 
@@ -941,8 +972,7 @@ export function initPlayer({ movie, root, addCleanup }) {
   function onError() {
     if (destroyed) return;
     if (!video.getAttribute('src')) return;
-    failedSources.add(sourceIndex);
-    showPlaybackError();
+    handleSourceFailure();
   }
 
   video.addEventListener('loadedmetadata', onLoadedMetadata);

@@ -141,7 +141,7 @@ export function createSources(options = {}) {
     );
   }
 
-  async function fetchJson(url, headers = {}) {
+  async function fetchJsonDirect(url, headers = {}) {
     const res = await fetchImpl(url, {
       headers: { ...NEWTV_BASE_HEADERS, ...headers },
       signal: AbortSignal.timeout(timeoutMs),
@@ -153,6 +153,46 @@ export function createSources(options = {}) {
     }
     if (text.length > 2 * 1024 * 1024) throw new Error(`NewTV response too large: ${url}`);
     return JSON.parse(text);
+  }
+
+  // Some hosts (Vercel's bom1 egress in particular) get an HTML 403 from
+  // tv.imgcdn.kim while residential IPs get the JSON. r.jina.ai fetches the
+  // URL from its own egress and wraps the body in a Markdown header; pull the
+  // JSON back out of that envelope.
+  async function fetchJsonViaRelay(url) {
+    const relayUrl = `https://r.jina.ai/${url}`;
+    const res = await fetchImpl(relayUrl, {
+      method: 'GET',
+      headers: { Accept: 'text/plain', 'User-Agent': NEWTV_BASE_HEADERS['User-Agent'] },
+      signal: AbortSignal.timeout(Math.max(timeoutMs, 20000)),
+    });
+    const text = res ? await res.text() : '';
+    if (!res || !res.ok) {
+      throw new Error(`Relay HTTP ${res ? res.status : 'no response'} for ${url}`);
+    }
+    const marker = text.indexOf('Markdown Content:');
+    const body = (marker >= 0 ? text.slice(marker + 'Markdown Content:'.length) : text).trim();
+    const start = body.indexOf('{');
+    const end = body.lastIndexOf('}');
+    if (start < 0 || end <= start) throw new Error(`Relay returned no JSON for ${url}`);
+    const raw = body.slice(start, end + 1);
+    if (raw.length > 2 * 1024 * 1024) throw new Error(`NewTV relay response too large: ${url}`);
+    return JSON.parse(raw);
+  }
+
+  async function fetchJson(url, headers = {}) {
+    let directError = null;
+    try {
+      return await fetchJsonDirect(url, headers);
+    } catch (err) {
+      directError = err;
+    }
+    try {
+      return await fetchJsonViaRelay(url);
+    } catch (relayError) {
+      const message = directError && directError.message ? directError.message : String(directError);
+      throw new Error(`${message} (relay: ${relayError.message})`);
+    }
   }
 
   async function resolveApiBase(force = false) {

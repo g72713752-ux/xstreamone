@@ -46,6 +46,7 @@ function liveSummary(item, family) {
   const licenseName = item.license && typeof item.license === 'object' ? item.license.name : item.license;
   let sourceLabel = 'Phisher Repo';
   if (family === 'netmirror') sourceLabel = `NetMirror · ${item.ottLabel || item.ott || 'Netflix'}`;
+  else if (family === 'yomovies') sourceLabel = 'YoMovies';
   else if (item.provider === 'anipm') sourceLabel = 'AniPm';
   else if (item.provider === 'yts') sourceLabel = 'YTS';
   else if (item.providerLabel) sourceLabel = item.providerLabel;
@@ -61,7 +62,9 @@ function liveSummary(item, family) {
     backdrop: poster,
     sourceCount: 1,
     hasSubtitles: false,
-    license: licenseName || (family === 'netmirror' ? 'NetMirror' : 'Phisher Repo'),
+    license:
+      licenseName ||
+      (family === 'netmirror' ? 'NetMirror' : family === 'yomovies' ? 'YoMovies' : 'Phisher Repo'),
     synopsis: String(item.synopsis || ''),
     kind: item.kind === 'series' ? 'series' : 'movie',
     source: family,
@@ -156,7 +159,7 @@ function sortMerged(items, sort) {
   return copy;
 }
 
-export function createUnifiedCatalog({ catalog, sources, phisher, now = () => Date.now() } = {}) {
+export function createUnifiedCatalog({ catalog, sources, phisher, yomovies, now = () => Date.now() } = {}) {
   if (!catalog) throw new Error('createUnifiedCatalog requires a catalogue');
   if (!sources) throw new Error('createUnifiedCatalog requires the NetMirror source adapter');
   if (!phisher) throw new Error('createUnifiedCatalog requires the Phisher source adapter');
@@ -180,11 +183,16 @@ export function createUnifiedCatalog({ catalog, sources, phisher, now = () => Da
   }
 
   async function buildHomeSections() {
-    const [nmSettled, phValue] = await Promise.all([
+    const [nmSettled, phValue, ymValue] = await Promise.all([
       Promise.allSettled(otts.map((ott) => sources.home({ ott, limit: HOME_PER_SOURCE }))),
       Promise.resolve()
         .then(() => phisher.home({ provider: 'all', limit: HOME_PER_SOURCE }))
         .catch(() => null),
+      yomovies
+        ? Promise.resolve()
+            .then(() => yomovies.home({ limit: HOME_PER_SOURCE }))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const sections = [archiveHomeSection()];
@@ -219,6 +227,16 @@ export function createUnifiedCatalog({ catalog, sources, phisher, now = () => Da
       }
     }
 
+    if (ymValue && Array.isArray(ymValue.items)) {
+      const items = ymValue.items
+        .filter((it) => it && it.id)
+        .slice(0, HOME_PER_SOURCE)
+        .map((it) => liveSummary(it, 'yomovies'));
+      if (items.length) {
+        sections.push({ key: 'yomovies', label: 'YoMovies', source: 'yomovies', items });
+      }
+    }
+
     return sections;
   }
 
@@ -243,11 +261,16 @@ export function createUnifiedCatalog({ catalog, sources, phisher, now = () => Da
       .map(({ movie, score }) => archiveSummary(catalog, movie, score))
       .sort((a, b) => b._score - a._score || compareRating(a, b));
 
-    const [nmSettled, phSettled] = await Promise.all([
+    const [nmSettled, phSettled, ymSettled] = await Promise.all([
       Promise.allSettled(otts.map((ott) => sources.search({ q, ott, limit: SEARCH_PER_SOURCE }))),
       Promise.allSettled(
         phisherProviders.map(([provider]) => phisher.search({ q, provider, limit: SEARCH_PER_SOURCE })),
       ),
+      yomovies
+        ? Promise.resolve()
+            .then(() => yomovies.search({ q, limit: SEARCH_PER_SOURCE }))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const sections = [];
@@ -281,6 +304,16 @@ export function createUnifiedCatalog({ catalog, sources, phisher, now = () => Da
       if (!items.length) return;
       sections.push({ key: `phisher-${provider}`, label, source: 'phisher', items });
     });
+
+    if (ymSettled && Array.isArray(ymSettled.items)) {
+      const items = ymSettled.items
+        .filter((it) => it && it.id)
+        .slice(0, SEARCH_PER_SOURCE)
+        .map((it) => liveSummary(it, 'yomovies'));
+      if (items.length) {
+        sections.push({ key: 'yomovies', label: 'YoMovies', source: 'yomovies', items });
+      }
+    }
 
     return sections;
   }
