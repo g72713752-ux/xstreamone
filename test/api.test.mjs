@@ -1398,3 +1398,212 @@ async function getJsonOn(origin, path, cookie) {
   const body = await res.json();
   return { res, body };
 }
+
+/* --------------------------------------------------------------------------
+   NetMirror content API (real movies fetched server-side)
+   -------------------------------------------------------------------------- */
+
+const NM_JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 9)]);
+const NM_TS = Buffer.from([0x47, 0x40, 0x11, 0x11, 0x00, 0x42, 0xf0, 0x25, 0x00, 0x01, 0xc1, 0x00]);
+
+const NM_MASTER_PLAYLIST = [
+  '#EXTM3U',
+  '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080',
+  'https://mock-cdn.example/hls/1080.m3u8',
+  '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=1280x720',
+  'https://mock-cdn.example/hls/720.m3u8',
+  '',
+].join('\n');
+
+const NM_VARIANT_PLAYLIST = [
+  '#EXTM3U',
+  '#EXT-X-TARGETDURATION:10',
+  '#EXTINF:10.0,',
+  'seg1.ts',
+  '#EXTINF:10.0,',
+  'seg2.ts',
+  '#EXT-X-ENDLIST',
+  '',
+].join('\n');
+
+function nmPost(id) {
+  if (id === '70000001') {
+    return {
+      title: 'Mock Hero',
+      year: '2024',
+      genre: 'Action, Drama',
+      desc: 'A mocked movie.',
+      runtime: '1h 52m',
+      match: 'IMDb 8.1',
+      type: 'm',
+      cast: 'A Hero, B Villain',
+      main_poster: 'https://mock-cdn.example/poster/h/------------------.jpg',
+    };
+  }
+  if (id === '70000002') {
+    return {
+      title: 'Mock Series',
+      year: '2025',
+      genre: 'Drama',
+      desc: 'A mocked series.',
+      runtime: '45m',
+      type: 't',
+      main_poster: 'https://mock-cdn.example/poster/h/------------------.jpg',
+      episodes: [{ id: '70000002e1', ep: 'E1', s: 'S1', t: 'Pilot', time: '45m' }],
+      season: [{ id: '70000002s1', s: 'S1', selected: true }],
+    };
+  }
+  return {
+    title: `Mock Title ${id}`,
+    year: '2024',
+    genre: 'Action, Drama',
+    desc: 'A mocked movie.',
+    runtime: '1h 52m',
+    match: 'IMDb 8.1',
+    type: 'm',
+    cast: 'A Hero, B Villain',
+    main_poster: 'https://mock-cdn.example/poster/h/------------------.jpg',
+  };
+}
+
+function sourcesMockFetch(input) {
+  const url = String(input && input.url ? input.url : input);
+  if (url.endsWith('/checknewtv.php')) {
+    return Promise.resolve(reposJson({ token_hash: Buffer.from('https://mock-newtv.example').toString('base64') }));
+  }
+  if (url.includes('/newtv/main.php')) {
+    return Promise.resolve(
+      reposJson({
+        post: [{ cate: 'Top Movies', ids: '70000001,70000002,70000003,70000004,70000005', row: 'h' }],
+        imgcdn_v: 'https://mock-cdn.example/poster/v/------------------.jpg',
+        img_referer: 'https://mock-referer.example',
+      }),
+    );
+  }
+  const postMatch = /\/newtv\/post\.php\?id=([^&]+)/.exec(url);
+  if (postMatch) return Promise.resolve(reposJson(nmPost(decodeURIComponent(postMatch[1]))));
+  const searchMatch = /\/newtv\/search\.php\?s=([^&]*)/.exec(url);
+  if (searchMatch) {
+    const q = decodeURIComponent(searchMatch[1]).toLowerCase();
+    const results = q.includes('hero') ? [{ id: '70000001', t: 'Mock Hero' }] : [];
+    return Promise.resolve(reposJson({ searchResult: results, imgcdn: 'https://mock-cdn.example/poster/h/------------------.jpg', img_referer: 'https://mock-referer.example' }));
+  }
+  const playerMatch = /\/newtv\/player\.php\?id=([^&]+)/.exec(url);
+  if (playerMatch) {
+    const id = decodeURIComponent(playerMatch[1]);
+    return Promise.resolve(
+      reposJson({ video_link: `https://mock-cdn.example/hls/${id}.m3u8`, referer: 'https://mock-referer.example', title: `Mock Title ${id}` }),
+    );
+  }
+  if (/^https:\/\/mock-cdn\.example\/hls\/(1080|720)\.m3u8$/.test(url)) {
+    return Promise.resolve(new Response(NM_VARIANT_PLAYLIST, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+  }
+  if (url === 'https://mock-cdn.example/hls/70000001.m3u8' || /^https:\/\/mock-cdn\.example\/hls\/\d+\.m3u8$/.test(url)) {
+    return Promise.resolve(new Response(NM_MASTER_PLAYLIST, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+  }
+  if (/^https:\/\/mock-cdn\.example\/hls\/seg\d+\.ts$/.test(url)) {
+    return Promise.resolve(new Response(NM_TS, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }));
+  }
+  if (url.startsWith('https://mock-cdn.example/poster/')) {
+    return Promise.resolve(new Response(NM_JPEG, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }));
+  }
+  return Promise.resolve(new Response('not found', { status: 404 }));
+}
+
+describe('netmirror content API', () => {
+  let nmServer;
+  let nmBase;
+  let nmCookie;
+
+  function nmGet(path, init = {}, cookie = nmCookie) {
+    return apiFetch(path, init, nmBase, cookie);
+  }
+
+  before(async () => {
+    const created = createApp({
+      catalogPath: catalogFixturePath,
+      publicDir: PUBLIC_DIR,
+      fetchImpl: sourcesMockFetch,
+      reposFetchImpl: reposMockFetch,
+      sourcesFetchImpl: sourcesMockFetch,
+    });
+    nmServer = created.server;
+    await new Promise((resolvePromise) => nmServer.listen(0, '127.0.0.1', resolvePromise));
+    nmBase = `http://127.0.0.1:${nmServer.address().port}`;
+    const shell = await openPage(nmBase);
+    nmCookie = shell.cookie;
+  });
+
+  after(async () => {
+    await new Promise((resolvePromise) => nmServer.close(resolvePromise));
+  });
+
+  test('GET /api/v1/sources/netmirror/home returns normalised movies', async () => {
+    const res = await nmGet('/api/v1/sources/netmirror/home?limit=4');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ott, 'nf');
+    assert.equal(body.items.length, 4);
+    const first = body.items[0];
+    assert.equal(first.id, 'netmirror:nf:70000001');
+    assert.equal(first.kind, 'movie');
+    assert.equal(first.title, 'Mock Hero');
+    assert.equal(first.runtime, 6720);
+    assert.equal(first.rating, 8.1);
+    assert.ok(first.poster.startsWith('https://mock-cdn.example/poster/'));
+  });
+
+  test('GET /api/v1/sources/netmirror/search needs q and returns matches', async () => {
+    const missing = await nmGet('/api/v1/sources/netmirror/search');
+    assert.equal(missing.status, 400);
+    assert.equal((await missing.json()).code, 'MISSING_QUERY');
+
+    const res = await nmGet('/api/v1/sources/netmirror/search?q=hero');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.items.length, 1);
+    assert.equal(body.items[0].title, 'Mock Hero');
+  });
+
+  test('GET /api/v1/movies/:id resolves netmirror ids into catalogue shape', async () => {
+    const res = await nmGet('/api/v1/movies/netmirror%3Anf%3A70000002');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.id, 'netmirror:nf:70000002');
+    assert.equal(body.kind, 'series');
+    assert.ok(body.episodes.length >= 1);
+    assert.equal(body.sources.length, 1);
+    assert.equal(body.sources[0].label, 'HLS');
+    assert.ok(body.sources[0].streamUrl.startsWith('/api/v1/sources/netmirror/stream/'));
+  });
+
+  test('the stream route redirects to the same-origin HLS playlist', async () => {
+    const res = await nmGet('/api/v1/sources/netmirror/stream/70000001', { redirect: 'manual' });
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('location'), '/api/v1/sources/netmirror/hls/70000001?ott=nf');
+  });
+
+  test('the HLS playlist rewrites every URI to same-origin routes', async () => {
+    const res = await nmGet('/api/v1/sources/netmirror/hls/70000001');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /application\/vnd\.apple\.mpegurl/);
+    const text = await res.text();
+    assert.match(text, /^#EXTM3U/);
+    assert.match(text, /\/api\/v1\/sources\/netmirror\/hls\/70000001\?ott=nf&u=\d+/);
+    assert.ok(!text.includes('mock-cdn.example'), 'no upstream hosts leak into the playlist');
+  });
+
+  test('HLS segments proxy through and sniff MPEG-TS content type', async () => {
+    const res = await nmGet('/api/v1/sources/netmirror/hls-seg/70000001?u=0&s=0');
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'video/mp2t');
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.deepEqual([...buf.slice(0, 2)], [0x47, 0x40]);
+  });
+
+  test('netmirror posters proxy through the movie poster route', async () => {
+    const res = await nmGet('/api/v1/movies/netmirror%3Anf%3A70000001/poster');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /^image\/jpeg/);
+  });
+});

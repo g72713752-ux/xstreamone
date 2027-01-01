@@ -98,6 +98,7 @@ export function initPlayer({ movie, root, addCleanup }) {
 
   const prefs = loadPrefs();
   let destroyed = false;
+  let hlsInstance = null;
   let sourceIndex = pickDefaultSource(sources);
   let currentTrack = -1;
   let menuMode = null;
@@ -461,6 +462,59 @@ export function initPlayer({ movie, root, addCleanup }) {
     els.sourceLabel.textContent = `${movie.year ? `${movie.year} · ` : ''}${s.label}`;
   }
 
+  function loadHlsLibrary() {
+    return new Promise((resolve, reject) => {
+      if (window.Hls) {
+        resolve(window.Hls);
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = '/vendor/hls.min.js';
+      script.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error('hls.js missing')));
+      script.onerror = () => reject(new Error('hls.js failed to load'));
+      document.head.appendChild(script);
+    });
+  }
+
+  // NetMirror streams are HLS (m3u8). Safari plays them natively; other
+  // browsers get hls.js (vendored, same-origin) so every source stays playable.
+  async function attachSource(url) {
+    if (hlsInstance) {
+      try {
+        hlsInstance.destroy();
+      } catch {
+        // ignore
+      }
+      hlsInstance = null;
+    }
+    const isHls = /\.m3u8($|\?)/i.test(url) || url.includes('/sources/netmirror/');
+    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
+    if (isHls && !nativeHls) {
+      try {
+        const Hls = await loadHlsLibrary();
+        if (destroyed) return;
+        hlsInstance = new Hls({
+          enableWorker: true,
+          backBufferLength: 60,
+          capLevelToPlayerSize: true,
+        });
+        hlsInstance.on(Hls.Events.ERROR, (_evt, data) => {
+          if (!data || !data.fatal || destroyed) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hlsInstance.startLoad();
+          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hlsInstance.recoverMediaError();
+          else shell.classList.add('has-error');
+        });
+        hlsInstance.loadSource(url);
+        hlsInstance.attachMedia(video);
+        return;
+      } catch {
+        // Fall through to native playback.
+      }
+    }
+    video.src = url;
+    video.load();
+  }
+
   function loadSource(index, { startAt = 0, autoplay = false, resume = false } = {}) {
     if (destroyed) return;
     sourceIndex = clamp(index, 0, sources.length - 1);
@@ -472,8 +526,7 @@ export function initPlayer({ movie, root, addCleanup }) {
     shell.classList.remove('has-error', 'ended');
     shell.classList.add('buffering');
     updateSourceLabel();
-    video.src = withToken(s.streamUrl);
-    video.load();
+    attachSource(withToken(s.streamUrl));
   }
 
   function currentPlaybackTime() {
@@ -987,6 +1040,14 @@ export function initPlayer({ movie, root, addCleanup }) {
     if (destroyed) return;
     saveProgress();
     destroyed = true;
+    if (hlsInstance) {
+      try {
+        hlsInstance.destroy();
+      } catch {
+        // ignore
+      }
+      hlsInstance = null;
+    }
     clearTimeout(idleTimer);
     document.removeEventListener('keydown', onKeyDown);
     document.removeEventListener('fullscreenchange', onFullscreenChange);

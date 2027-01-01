@@ -330,8 +330,12 @@ async function renderHome(seq) {
   </div>`;
 
   let data;
+  let netmirrorHome = null;
   try {
-    data = await apiGet('/home');
+    [data, netmirrorHome] = await Promise.all([
+      apiGet('/home'),
+      apiGet('/sources/netmirror/home?limit=12').catch(() => null),
+    ]);
   } catch {
     if (seq !== routeSeq) return;
     app.innerHTML = errorView('The catalogue could not be loaded. Check that the server is running, then try again.');
@@ -394,6 +398,19 @@ async function renderHome(seq) {
       </section>`
     : '';
 
+  const netmirrorItems = (netmirrorHome && netmirrorHome.items) || [];
+  const netmirrorRail = netmirrorItems.length
+    ? railSectionHtml({
+        id: 'rail-netmirror',
+        kicker: 'Fetched live from the NetMirror repository',
+        title: 'NetMirror — Netflix, Prime & Disney+',
+        subtitle: 'Real movies and shows streaming through XstreamOne right now',
+        href: '/movies?src=netmirror',
+        linkLabel: 'Browse NetMirror',
+        items: netmirrorItems,
+      })
+    : '';
+
   const bySlug = Object.fromEntries(collections.map((c) => [c.slug, c]));
   const preferred = ['trending', 'newly-added', 'top-rated', 'film-noir', 'sci-fi', 'horror', 'animation', 'westerns', 'silent-era', 'quick-gems'];
   const ordered = [
@@ -428,6 +445,7 @@ async function renderHome(seq) {
     <div class="home-body">
       ${continueRail}
       ${genreStrip}
+      ${netmirrorRail}
       ${repoStrip}
       ${rows.join('')}
     </div>`;
@@ -600,6 +618,7 @@ async function renderBrowse(seq) {
 
   const initial = new URLSearchParams(location.search);
   const initialQ = initial.get('q') || '';
+  const initialSrc = initial.get('src') || 'archive';
   if (document.activeElement !== headerSearchInput) setHeaderSearchValue(initialQ);
 
   const decades = [...new Set(years.map((y) => Math.floor(y.year / 10) * 10))].sort((a, b) => a - b);
@@ -619,12 +638,16 @@ async function renderBrowse(seq) {
     ['runtime', 'Shortest first'],
   ];
 
-  app.innerHTML = `<div class="page">
+  app.innerHTML = `<div class="page${initialSrc === 'netmirror' ? ' netmirror-mode' : ''}">
     <div class="container">
       <div class="page-head">
         <div class="eyebrow">Browse</div>
         <h1 class="page-title" id="browse-title">Browse all films</h1>
         <p class="page-sub" id="browse-sub">Public-domain and Creative Commons cinema, sorted however you like.</p>
+      </div>
+      <div class="src-toggle" role="group" aria-label="Content source">
+        <button type="button" class="chip${initialSrc === 'netmirror' ? '' : ' active'}" data-src-chip="archive" aria-pressed="${initialSrc !== 'netmirror'}">XstreamOne archive</button>
+        <button type="button" class="chip${initialSrc === 'netmirror' ? ' active' : ''}" data-src-chip="netmirror" aria-pressed="${initialSrc === 'netmirror'}">NetMirror</button>
       </div>
       <div class="genre-chips" id="genre-chips" role="group" aria-label="Filter by genre">
         <button type="button" class="chip${initialGenre ? '' : ' active'}" data-genre-chip="" aria-pressed="${initialGenre ? 'false' : 'true'}">All genres</button>
@@ -702,13 +725,28 @@ async function renderBrowse(seq) {
     ratingBtn.setAttribute('aria-pressed', String(r));
   }
 
+  function syncSourceMode(src) {
+    pageEl.classList.toggle('netmirror-mode', src === 'netmirror');
+    pageEl.querySelectorAll('[data-src-chip]').forEach((chip) => {
+      const on = chip.dataset.srcChip === src;
+      chip.classList.toggle('active', on);
+      chip.setAttribute('aria-pressed', String(on));
+    });
+  }
+
   function headingFor(cur) {
     const q = cur.get('q') || '';
     const g = cur.get('genre') || '';
     const d = (cur.get('decade') || '').replace(/s$/i, '');
+    const src = cur.get('src') || 'archive';
     let title = 'Browse all films';
     let sub = 'Every public-domain and Creative Commons film in the catalogue, ready to stream.';
-    if (q) {
+    if (src === 'netmirror') {
+      title = q ? `NetMirror results for “${q}”` : 'NetMirror — Netflix, Prime Video & Disney+';
+      sub = q
+        ? 'Searching the NetMirror repository live, every time.'
+        : 'Real movies and shows fetched live from the NetMirror Cloudstream repository.';
+    } else if (q) {
       title = `Results for “${q}”`;
       sub = 'Searching titles, directors, genres and synopses.';
     } else if (g) {
@@ -736,7 +774,9 @@ async function renderBrowse(seq) {
     if (cur.get('maxRuntime')) add('maxRuntime', runtimeLabel(cur.get('maxRuntime')));
     pillsEl.innerHTML = pills.join('');
     if (total != null) {
-      summaryEl.innerHTML = `<strong>${Number(total).toLocaleString('en-US')}</strong> ${cur.get('q') ? 'match' : 'film'}${total === 1 ? '' : 's'}${pills.length ? '' : ' in the archive'}`;
+      const where = (cur.get('src') || 'archive') === 'netmirror' ? ' from NetMirror' : ' in the archive';
+      const noun = (cur.get('src') || 'archive') === 'netmirror' ? 'title' : 'film';
+      summaryEl.innerHTML = `<strong>${Number(total).toLocaleString('en-US')}</strong> ${cur.get('q') ? 'match' : noun}${total === 1 ? '' : 's'}${pills.length ? '' : where}`;
     } else {
       summaryEl.textContent = 'Loading films…';
     }
@@ -745,6 +785,56 @@ async function renderBrowse(seq) {
   async function loadResults({ reset = false, page = 1 } = {}) {
     const my = ++loadSeq;
     const cur = params();
+    const src = cur.get('src') || 'archive';
+    syncSourceMode(src);
+
+    if (src === 'netmirror') {
+      const q = cur.get('q') || '';
+      if (reset) {
+        resultsEl.innerHTML = `<div class="grid">${'<div class="sk sk-card"></div>'.repeat(12)}</div>`;
+        moreEl.innerHTML = '';
+        renderChrome(cur, null);
+      }
+      let nm;
+      try {
+        nm = await apiGet(
+          q
+            ? `/sources/netmirror/search?q=${encodeURIComponent(q)}&limit=24`
+            : '/sources/netmirror/home?limit=24',
+        );
+      } catch {
+        if (seq !== routeSeq || my !== loadSeq) return;
+        resultsEl.innerHTML = errorView('NetMirror could not be reached right now — the upstream feed may be busy. Try again in a moment.');
+        renderChrome(cur, null);
+        return;
+      }
+      if (seq !== routeSeq || my !== loadSeq) return;
+      const after = params();
+      if ((after.get('q') || '') !== (cur.get('q') || '') || (after.get('src') || 'archive') !== 'netmirror') return;
+      const items = nm.items || [];
+      cacheMovies(items);
+      if (!items.length) {
+        resultsEl.innerHTML = `<div class="empty-state">
+          <div class="empty-icon">${icon('search')}</div>
+          <h3>Nothing on NetMirror for that</h3>
+          <p>Try another title — NetMirror covers Netflix, Prime Video and Disney+ Hotstar mirrors.</p>
+          <div class="notfound-actions">
+            <button type="button" class="btn btn-play" data-clear>${icon('x')} Clear search</button>
+          </div>
+        </div>`;
+        moreEl.innerHTML = '';
+      } else {
+        if (reset || !resultsEl.querySelector('.grid')) {
+          resultsEl.innerHTML = '<div class="grid"></div>';
+        }
+        const grid = resultsEl.querySelector('.grid');
+        if (grid) grid.insertAdjacentHTML('beforeend', items.map((m) => cardHtml(m)).join(''));
+        moreEl.innerHTML = `<small>${items.length} title${items.length === 1 ? '' : 's'} fetched live from NetMirror${q ? ` for “${esc(q)}”` : ''}</small>`;
+      }
+      renderChrome(cur, items.length);
+      return;
+    }
+
     const req = new URLSearchParams();
     for (const key of ['q', 'genre', 'decade', 'year', 'minRating', 'maxRuntime', 'sort']) {
       const v = cur.get(key);
@@ -829,7 +919,8 @@ async function renderBrowse(seq) {
   }
 
   function clearAll() {
-    history.replaceState(history.state, '', '/movies');
+    const src = params().get('src') || '';
+    history.replaceState(history.state, '', `/movies${src ? `?src=${src}` : ''}`);
     syncControls();
     syncHeaderFromUrl();
     headingFor(params());
@@ -837,6 +928,14 @@ async function renderBrowse(seq) {
   }
 
   pageEl.addEventListener('click', (e) => {
+    const srcChip = e.target.closest('[data-src-chip]');
+    if (srcChip) {
+      const v = srcChip.dataset.srcChip;
+      if ((params().get('src') || 'archive') !== v) {
+        applyFilters({ src: v === 'archive' ? '' : v });
+      }
+      return;
+    }
     const chip = e.target.closest('[data-genre-chip]');
     if (chip) {
       if ((params().get('genre') || '') !== chip.dataset.genreChip) {
@@ -1329,10 +1428,12 @@ async function renderSources(seq) {
 
   let reposData;
   let providersData;
+  let netmirrorLive = null;
   try {
-    [reposData, providersData] = await Promise.all([
+    [reposData, providersData, netmirrorLive] = await Promise.all([
       apiGet('/repos'),
       apiGet('/repos/providers?limit=200'),
+      apiGet('/sources/netmirror/home?limit=6').catch(() => null),
     ]);
   } catch {
     if (seq !== routeSeq) return;
@@ -1356,6 +1457,23 @@ async function renderSources(seq) {
     status: initial.get('status') || '',
   };
 
+  const liveItems = (netmirrorLive && netmirrorLive.items) || [];
+  const liveStrip = liveItems.length
+    ? `<section class="home-section" aria-labelledby="sources-live-title">
+        <div class="section-head">
+          <div class="section-head-left">
+            <div class="section-kicker">Real content, fetched live</div>
+            <h2 class="section-title" id="sources-live-title">From NetMirror right now</h2>
+            <p class="section-sub">Movies and shows pulled straight from the NetMirror repository</p>
+          </div>
+          <div class="section-tools">
+            <a class="section-link" href="/movies?src=netmirror" data-link>Browse NetMirror ${icon('chevron-right')}</a>
+          </div>
+        </div>
+        <div class="grid" style="margin-top:14px">${liveItems.map((m) => cardHtml(m)).join('')}</div>
+      </section>`
+    : '';
+
   app.innerHTML = `<div class="page">
     <div class="container">
       <div class="page-head">
@@ -1366,6 +1484,7 @@ async function renderSources(seq) {
       <div class="repo-grid repo-grid-top">
         ${repos.map((r) => repoCardHtml(r)).join('')}
       </div>
+      ${liveStrip}
       ${sourcesFilterBar()}
       <div class="result-bar">
         <div id="sources-summary" aria-live="polite"></div>

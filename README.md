@@ -22,6 +22,7 @@
 | **Custom player** | Play/pause, 10-second skip, drag-to-seek progress bar with buffered ranges and hover time tooltip, volume slider, mute, playback speed (0.5×–2×), quality switching that preserves position, WebVTT subtitles with language menu, Picture-in-Picture, fullscreen, auto-hiding controls, keyboard shortcuts, error recovery with retry/next-source, end screen with replay and up-next links, resume-where-you-left-off, and Media Session (OS/lock-screen) integration. |
 | **Library** | Watchlist stored in `localStorage` under `xstreamone:*` keys with a live header badge; progress tracking across sessions; Continue Watching rail on the home page. Data saved under the earlier `orvessa:*`, `kuvio:*`, `reelhaven:*` or `bestone:*` keys migrates automatically on first load. |
 | **Sources** | Three Cloudstream repositories wired in — **NetMirror**, **Phisher Repo** and the **Mega Repository**. 100+ providers are fetched and normalised server-side, browsable on `/sources` with live search and repository / language / type / status filters, per-repository pages, a same-origin icon proxy with generated fallbacks, an “Add to Cloudstream” button that copies the repo URL, and a repository strip on the home page. |
+| **NetMirror content** | XstreamOne fetches **real movies and shows** from the NetMirror repository (Netflix, Prime Video, Disney+/Hotstar mirrors): a server-side NewTV adapter resolves the hidden API, pulls home feeds and live search, and streams HLS through same-origin playlist/segment proxies with an hls.js fallback — playable in every browser. |
 | **Private inner API** | The single-page app is powered by an internal JSON/media API under `/api/v1`. It is **not a public API service**: there is no documentation page, no OpenAPI spec, no CORS and no cross-origin access. Requests need either the signed page token embedded in the HTML shell or a server-signed, HttpOnly, `SameSite=Strict` session cookie; cross-site fetch metadata is rejected and requests are rate-limited per IP. |
 | **Hardening** | Strict CSP with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: same-origin`, locked-down `Permissions-Policy`, HSTS behind HTTPS, path-traversal protection and HTML escaping throughout. |
 
@@ -206,6 +207,34 @@ How it works:
 | `GET /api/v1/home` | Now includes the repository summary under `repos` |
 
 All routes inherit the existing session/page-token gate, same-origin checks and per-IP rate limits.
+
+---
+
+## NetMirror content (real movies & shows)
+
+Beyond listing the repositories, XstreamOne **fetches actual movies and shows** from the NetMirror repository and serves them through its own API and player. `server/sources.mjs` talks to the NewTV backend the NetMirror provider uses (Netflix, Prime Video and Disney+/Hotstar mirrors):
+
+- **Resolve** — the provider hides its API behind rotating base64 domains; the adapter calls `checknewtv.php`, decodes the returned `token_hash` and caches the real API base for 12 hours.
+- **Home / search** — `main.php` (curated categories) and `search.php?s=` are enriched with `post.php` detail so every card carries a real title, year, genres, runtime, rating and poster.
+- **Detail** — `post.php?id=` returns movies (`type=m`) or series (`type=t`), including episodes and seasons; series episodes are paginated via `episodes.php`.
+- **Playback** — `player.php?id=` returns an HLS (`.m3u8`) link. The adapter rewrites every playlist and segment URI to a same-origin route (`/api/v1/sources/netmirror/hls/…` and `…/hls-seg/…`), so playback works under the strict CSP with no upstream host allow-listed. MPEG-TS segments are content-sniffed because some NewTV CDNs mislabel them as `image/jpeg`.
+- **Player** — `public/player.js` uses native HLS on Safari and lazily loads the vendored `public/vendor/hls.min.js` (hls.js) everywhere else, so every browser can play NetMirror streams.
+
+NetMirror items use ids of the form `netmirror:<ott>:<id>` (ott is `nf`, `pv` or `hs`). They flow through the normal catalogue routes, so `/movie/:id`, `/watch/:id`, search, the watchlist and the home rails all work with them unchanged.
+
+### Content API (private, same-origin)
+
+| Route | Returns |
+| --- | --- |
+| `GET /api/v1/sources/netmirror/home?ott=&limit=` | Curated NetMirror movies/shows |
+| `GET /api/v1/sources/netmirror/search?q=&ott=&limit=` | Live NetMirror search results |
+| `GET /api/v1/sources/netmirror/movie/:id?ott=` | One title with episodes and an HLS `streamUrl` |
+| `GET /api/v1/sources/netmirror/stream/:id?ott=` | 302 to the same-origin HLS playlist |
+| `GET /api/v1/sources/netmirror/hls/:id?ott=&u=` | Rewritten HLS master/variant playlist |
+| `GET /api/v1/sources/netmirror/hls-seg/:id?ott=&u=&s=` | Proxied HLS segment |
+| `GET /api/v1/sources/image?u=` | Same-origin proxy for remote artwork |
+
+On the website, the **Home** page shows a “NetMirror — Netflix, Prime & Disney+” rail, the **Browse** page gains an *XstreamOne archive / NetMirror* source toggle, and the **Sources** page shows live NetMirror picks above the provider filters.
 
 ---
 

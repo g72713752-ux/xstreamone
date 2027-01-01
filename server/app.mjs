@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
 import { createRepos } from './repos.mjs';
+import { createSources } from './sources.mjs';
 
 const VERSION = '1.0.0';
 const UA = 'XstreamOne/1.0 (+public-domain catalogue demo)';
@@ -91,6 +92,8 @@ export function createApp(options = {}) {
     // only ever talks to this origin.
     reposFetchImpl = fetchImpl,
     reposTtlMs,
+    // NetMirror content adapter: fetches real movies/shows server-side.
+    sourcesFetchImpl = fetchImpl,
   } = options;
   if (!catalogPath) throw new Error('createApp requires catalogPath');
   if (!publicDir) throw new Error('createApp requires publicDir');
@@ -102,12 +105,14 @@ export function createApp(options = {}) {
     ttlMs: Number.isFinite(reposTtlMs) ? reposTtlMs : undefined,
   });
   repos.warm();
+  const sources = createSources({ fetchImpl: sourcesFetchImpl, now });
   const publicRoot = resolve(publicDir);
   const shellPath = resolve(templatePath);
   const redirectStreams = streamMode === 'redirect';
   const posterCache = new Map();
   const vttCache = new Map();
   const iconCache = new Map();
+  const sourceImageCache = new Map();
   const startedAt = now();
   // Every serverless instance must validate the same page tokens and cookies,
   // so on Vercel (or wherever SESSION_SECRET is set) the signing key is stable
@@ -309,12 +314,22 @@ export function createApp(options = {}) {
   }
 
   async function handlePoster(req, res, id) {
-    const movie = catalog.rawMovie(id);
-    if (!movie) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
+    let movie = catalog.rawMovie(id);
+    let posterUrl = movie ? String(movie.poster || '') : '';
+    if (!movie && id.startsWith('netmirror:')) {
+      const parts = id.split(':');
+      const ott = ['nf', 'pv', 'hs'].includes(parts[1]) ? parts[1] : 'nf';
+      try {
+        const item = await sources.detail(parts.slice(2).join(':'), ott);
+        posterUrl = String(item.poster || '');
+      } catch {
+        // Serve the generated placeholder poster below.
+      }
+    }
+    if (!movie && !posterUrl) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
 
     let cached = posterCache.get(id);
     if (!cached) {
-      const posterUrl = movie.poster;
       if (posterUrl && /^https?:\/\//i.test(posterUrl)) {
         try {
           const upstream = await fetchImpl(posterUrl, {
@@ -332,8 +347,14 @@ export function createApp(options = {}) {
         }
       }
       if (!cached) {
+        const svgSource = movie || {
+          id,
+          title: String(id).split(':').filter(Boolean).pop() || 'NetMirror',
+          year: null,
+          genres: [],
+        };
         cached = {
-          buf: Buffer.from(catalog.posterSvg(movie)),
+          buf: Buffer.from(catalog.posterSvg(svgSource)),
           type: 'image/svg+xml; charset=utf-8',
           fallback: true,
         };
@@ -479,6 +500,37 @@ export function createApp(options = {}) {
     sendBuffer(req, res, 200, cached.buf, cached.type, cache);
   }
 
+  async function handleSourceImage(req, res, searchParams) {
+    const target = String(searchParams.get('u') || '').trim();
+    if (!/^https?:\/\//i.test(target)) {
+      return sendError(req, res, 400, 'Invalid image URL', 'BAD_REQUEST');
+    }
+    let cached = sourceImageCache.get(target);
+    if (!cached) {
+      try {
+        const upstream = await fetchImpl(target, {
+          headers: { 'User-Agent': UA, Accept: 'image/*' },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(12000),
+        });
+        const type = String(upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (upstream.ok && type.startsWith('image/') && buf.length > 64 && buf.length < 3_000_000) {
+          cached = { buf, type };
+        }
+      } catch {
+        // Fall through to the placeholder.
+      }
+      if (!cached) {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="338" viewBox="0 0 600 338"><rect width="600" height="338" fill="#16161d"/><circle cx="300" cy="150" r="46" fill="none" stroke="#ff453a" stroke-width="3" opacity="0.7"/><path d="M285 128 L325 150 L285 172 Z" fill="#ff453a" opacity="0.8"/><text x="300" y="250" text-anchor="middle" font-family="Arial, sans-serif" font-size="22" font-weight="700" fill="#a8a8b4">Artwork unavailable</text></svg>`;
+        cached = { buf: Buffer.from(svg), type: 'image/svg+xml; charset=utf-8' };
+      }
+      sourceImageCache.set(target, cached);
+      if (sourceImageCache.size > 400) sourceImageCache.delete(sourceImageCache.keys().next().value);
+    }
+    sendBuffer(req, res, 200, cached.buf, cached.type, 'private, max-age=86400');
+  }
+
   async function handleApi(req, res, url) {
     baseHeaders(res, req);
     const method = req.method || 'GET';
@@ -513,7 +565,8 @@ export function createApp(options = {}) {
 
     const isMedia =
       /^\/api\/v1\/movies\/[^/]+\/(stream|poster|subtitles\/\d+\.vtt)$/.test(pathname) ||
-      /^\/api\/v1\/repos\/icons\/[^/]+$/.test(pathname);
+      /^\/api\/v1\/repos\/icons\/[^/]+$/.test(pathname) ||
+      /^\/api\/v1\/sources\/(netmirror\/(stream|hls|hls-seg)\/[^/]+|image)$/.test(pathname);
     const rate = takeRateLimit(req, isMedia ? 'media' : 'api', isMedia ? mediaRateLimit : apiRateLimit);
     if (!rate.ok) {
       return sendError(req, res, 429, 'Too many requests', 'RATE_LIMITED', { 'Retry-After': String(rate.retryAfter) });
@@ -562,8 +615,54 @@ export function createApp(options = {}) {
       const id = safeDecode(m[1]);
       if (!id) return sendError(req, res, 400, 'Invalid movie id', 'BAD_REQUEST');
       const movie = catalog.get(id);
-      if (!movie) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
-      return sendJson(req, res, 200, movie);
+      if (movie) return sendJson(req, res, 200, movie);
+      // NetMirror content ids (netmirror:<ott>:<id>) resolve through the
+      // sources adapter and are shaped like catalogue movies.
+      if (id.startsWith('netmirror:')) {
+        const parts = id.split(':');
+        const ott = ['nf', 'pv', 'hs'].includes(parts[1]) ? parts[1] : 'nf';
+        const rawId = parts.slice(2).join(':');
+        try {
+          const item = await sources.detail(rawId, ott);
+          const eid = encodeURIComponent(item.rawId);
+          const posterSrc = item.poster ? `/api/v1/sources/image?u=${encodeURIComponent(item.poster)}` : '';
+          return sendJson(req, res, 200, {
+            id,
+            title: item.title,
+            year: item.year,
+            genres: item.genres,
+            runtime: item.runtime,
+            rating: item.rating,
+            downloads: 0,
+            poster: posterSrc,
+            backdrop: posterSrc,
+            sourceCount: 1,
+            hasSubtitles: false,
+            license: item.license,
+            synopsis: item.synopsis,
+            director: item.director,
+            sourceUrl: item.sourceUrl,
+            added: null,
+            kind: item.kind,
+            episodes: item.episodes,
+            seasons: item.seasons,
+            sources: [
+              {
+                label: 'HLS',
+                height: 0,
+                width: 0,
+                size: 0,
+                streamUrl: `/api/v1/sources/netmirror/stream/${eid}?ott=${encodeURIComponent(ott)}`,
+              },
+            ],
+            subtitles: [],
+            related: [],
+          });
+        } catch {
+          return sendError(req, res, 502, 'NetMirror details unavailable', 'SOURCE_UNAVAILABLE');
+        }
+      }
+      return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
     }
 
     // ---- Catalogue routes ----
@@ -632,6 +731,97 @@ export function createApp(options = {}) {
       const repo = await repos.get(key);
       if (!repo) return sendError(req, res, 404, 'Repository not found', 'REPO_NOT_FOUND');
       return sendJson(req, res, 200, repo);
+    }
+
+    // ---- NetMirror content routes (real movies/shows fetched server-side) ----
+    const sourceOtt = ['nf', 'pv', 'hs'].includes(sp.get('ott')) ? sp.get('ott') : 'nf';
+    m = pathname.match(/^\/api\/v1\/sources\/netmirror\/home$/);
+    if (m) {
+      try {
+        return sendJson(
+          req,
+          res,
+          200,
+          await sources.home({ ott: sourceOtt, limit: clampInt(sp.get('limit'), 1, 60, 24) }),
+        );
+      } catch {
+        return sendError(req, res, 502, 'NetMirror feed unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/netmirror\/search$/);
+    if (m) {
+      const q = String(sp.get('q') || '').trim();
+      if (!q) return sendError(req, res, 400, 'Missing required query parameter: q', 'MISSING_QUERY');
+      try {
+        return sendJson(
+          req,
+          res,
+          200,
+          await sources.search({ q, ott: sourceOtt, limit: clampInt(sp.get('limit'), 1, 48, 24) }),
+        );
+      } catch {
+        return sendError(req, res, 502, 'NetMirror search unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/netmirror\/movie\/([^/]+)$/);
+    if (m) {
+      const id = safeDecode(m[1]);
+      if (!id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      try {
+        const item = await sources.detail(id, sourceOtt);
+        const streamUrl = `/api/v1/sources/netmirror/stream/${encodeURIComponent(item.rawId)}?ott=${encodeURIComponent(sourceOtt)}`;
+        return sendJson(req, res, 200, {
+          ...item,
+          sources: [{ label: 'HLS', height: 0, width: 0, size: 0, streamUrl }],
+        });
+      } catch {
+        return sendError(req, res, 502, 'NetMirror details unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/netmirror\/stream\/([^/]+)$/);
+    if (m) {
+      const id = safeDecode(m[1]);
+      if (!id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      try {
+        await sources.stream(id, sourceOtt);
+        const playlist = `/api/v1/sources/netmirror/hls/${encodeURIComponent(id)}?ott=${encodeURIComponent(sourceOtt)}`;
+        res.writeHead(302, { Location: playlist, 'Cache-Control': 'no-store', 'Content-Length': '0' });
+        return res.end();
+      } catch {
+        return sendError(req, res, 502, 'NetMirror stream unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/netmirror\/hls\/([^/]+)$/);
+    if (m) {
+      const id = safeDecode(m[1]);
+      if (!id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      try {
+        const text = sp.has('u')
+          ? await sources.hlsVariant(id, sourceOtt, clampInt(sp.get('u'), 0, 64, 0))
+          : await sources.hlsMaster(id, sourceOtt);
+        return sendBuffer(req, res, 200, Buffer.from(text, 'utf8'), 'application/vnd.apple.mpegurl; charset=utf-8', 'private, max-age=60');
+      } catch {
+        return sendError(req, res, 502, 'NetMirror playlist unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/netmirror\/hls-seg\/([^/]+)$/);
+    if (m) {
+      const id = safeDecode(m[1]);
+      if (!id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      try {
+        const { buf, type } = await sources.hlsSegment(
+          id,
+          sourceOtt,
+          clampInt(sp.get('u'), 0, 64, 0),
+          clampInt(sp.get('s'), 0, 8192, 0),
+        );
+        return sendBuffer(req, res, 200, buf, type, 'private, max-age=3600');
+      } catch {
+        return sendError(req, res, 502, 'NetMirror segment unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    if (pathname === '/api/v1/sources/image') {
+      return handleSourceImage(req, res, sp);
     }
     return sendError(req, res, 404, `Unknown API route: ${pathname}`, 'NOT_FOUND');
   }

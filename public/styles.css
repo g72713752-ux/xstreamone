@@ -3893,3 +3893,20 @@ body.watch-route .site-footer {
     padding: 22px;
   }
 }
+
+/* ---------- Browse source toggle (XstreamOne archive | NetMirror) ---------- */
+
+.src-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.page.netmirror-mode .genre-chips,
+.page.netmirror-mode #browse-decade,
+.page.netmirror-mode #browse-runtime,
+.page.netmirror-mode #browse-rating,
+.page.netmirror-mode #browse-sort {
+  display: none;
+}
