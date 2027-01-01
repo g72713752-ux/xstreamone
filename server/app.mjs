@@ -56,7 +56,7 @@ const CSP =
   "default-src 'self'; img-src 'self' data: blob:; " +
   "media-src 'self' blob: https://*.moviesdl.site https://*.googleusercontent.com; " +
   "style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; " +
-  "font-src 'self'; connect-src 'self' blob: https://tv.imgcdn.kim; frame-src 'self' https://vidsrc.si; frame-ancestors 'none'; base-uri 'self'; " +
+  "font-src 'self'; connect-src 'self' blob: https://tv.imgcdn.kim; frame-src 'self' https://vidfast.vc; frame-ancestors 'none'; base-uri 'self'; " +
   "form-action 'self'; object-src 'none'";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -533,7 +533,7 @@ export function createApp(options = {}) {
   }
 
   // NetMirror's own HLS copies are ~10-minute promos, not the full film. Prefer
-  // the IMDb-matched vidsrc embed for the real runtime; keep the HLS playlist
+  // the IMDb-matched vidfast embed for the real runtime; keep the HLS playlist
   // only as a fallback when no IMDb title matches.
   async function shapeNetmirrorSources(item, ott) {
     const kind = item.kind === 'series' ? 'series' : 'movie';
@@ -553,7 +553,7 @@ export function createApp(options = {}) {
             width: 0,
             size: 0,
             playMode: 'iframe',
-            provider: 'vidsrc',
+            provider: 'vidfast',
             streamUrl: embed,
           };
         }
@@ -574,7 +574,7 @@ export function createApp(options = {}) {
           width: 0,
           size: 0,
           playMode: 'iframe',
-          provider: 'vidsrc',
+          provider: 'vidfast',
           streamUrl: imdbEmbedUrl(imdbId, { kind: 'movie' }),
         },
       ];

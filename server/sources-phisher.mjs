@@ -7,7 +7,7 @@
 //   anipm — AniPm (ani.pm): anime browse / search / series detail, and
 //           playback through the Settlar embed session handshake.
 //   yts   — YTS (yts.bz): movie catalogue, search, details and in-app
-//           playback through the IMDb-matched vidsrc.si embed.
+//           playback through the IMDb-matched vidfast.vc embed.
 //
 // Every result is normalised into XstreamOne movie objects with ids shaped
 // `phisher:<provider>:<rawId>` so the catalogue detail/poster routes can
@@ -474,7 +474,7 @@ export function createPhisherSources(options = {}) {
   }
 
   // YTS has no legal in-browser stream of its own. Every title resolves to the
-  // IMDb-matched vidsrc embed so playback stays in the app instead of handing
+  // IMDb-matched vidfast embed so playback stays in the app instead of handing
   // off to an external torrent client. One HD source per film.
   async function ytsSources(item) {
     const imdbId = await resolveYtsImdb(item);
@@ -488,7 +488,7 @@ export function createPhisherSources(options = {}) {
         width: 0,
         size: 0,
         playMode: 'iframe',
-        provider: 'vidsrc',
+        provider: 'vidfast',
         streamUrl: url,
       },
     ];
@@ -609,7 +609,7 @@ export function createPhisherSources(options = {}) {
       const imdbId = String(item.imdbId || '').trim();
       const url = imdbEmbedUrl(imdbId, { kind: 'movie' });
       if (!url) return [];
-      return [{ label: 'HD', height: 1080, width: 0, size: 0, playMode: 'iframe', provider: 'vidsrc', streamUrl: url }];
+      return [{ label: 'HD', height: 1080, width: 0, size: 0, playMode: 'iframe', provider: 'vidfast', streamUrl: url }];
     }
     return [];
   }

@@ -1,4 +1,4 @@
-// Shared IMDb suggestion matcher + vidsrc embed URL builder.
+// Shared IMDb suggestion matcher + vidfast embed URL builder.
 //
 // YoMovies, NetMirror and YTS all need the same lookup: clean a title, query
 // IMDb's public suggestion endpoint, score candidates by title, year and kind,
@@ -6,7 +6,7 @@
 // across adapters and avoids three drifting copies.
 
 const IMDB_SUGGEST_BASE = 'https://v2.sg.media-imdb.com/suggestion';
-export const EMBED_BASE = 'https://vidsrc.si/embed';
+export const EMBED_BASE = 'https://vidfast.vc';
 export const FALLBACK_TTL_MS = 12 * 60 * 60 * 1000;
 export const FALLBACK_MISS_TTL_MS = 10 * 60 * 1000;
 const BROWSER_UA =

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/g72713752-ux/xstreamone/actions/workflows/ci.yml/badge.svg)](https://github.com/g72713752-ux/xstreamone/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-ffb224.svg)](LICENSE)
 
-**XstreamOne** is a self-contained movie and series streaming site with a custom in-app player. Its catalogue merges live **NetMirror** (Netflix, Prime Video, Disney+/Hotstar), **YoMovies**, **AniPm** and **YTS** feeds into one unified home page, browse grid, search index and detail/watch flow. Every title plays in-app: NetMirror and YTS route to IMDb-matched `vidsrc.si` embeds, YoMovies resolves direct MP4s through its download handshake, and AniPm opens its signed embed. No accounts, no ads, no tracking, no torrent handoff, no npm dependencies.
+**XstreamOne** is a self-contained movie and series streaming site with a custom in-app player. Its catalogue merges live **NetMirror** (Netflix, Prime Video, Disney+/Hotstar), **YoMovies**, **AniPm** and **YTS** feeds into one unified home page, browse grid, search index and detail/watch flow. Every title plays in-app: NetMirror and YTS route to IMDb-matched `vidfast.vc` embeds, YoMovies resolves direct MP4s through its download handshake, and AniPm opens its signed embed. No accounts, no ads, no tracking, no torrent handoff, no npm dependencies.
 
 **Live:** [xstreamone.vercel.app](https://xstreamone.vercel.app) · **Repo:** [github.com/g72713752-ux/xstreamone](https://github.com/g72713752-ux/xstreamone)
 
@@ -17,7 +17,7 @@
 | **Home** | Intro panel, Continue Watching (local progress), Browse by Genre chips, **Trending Now** and **Latest Releases** grids. No per-source tabs, chips or rails. |
 | **Browse & search** | One unified grid and debounced search across every source with no source selector; genre / year / decade / runtime / rating filters, sort orders, active-filter pills, clear-all, load-more pagination, shareable URLs and browser history support. |
 | **Detail** | Breadcrumb, title, share row (WhatsApp, Telegram, Facebook, X, copy link), intro box, poster frame, **Watch Links** buttons and quality cards, **Movie Details** table, synopsis, You May Also Like grid and a sidebar of recent titles. |
-| **Custom player** | Play/pause, 10-second skip, drag-to-seek progress bar with buffered ranges and hover tooltip, volume, mute, speed, source switching, WebVTT subtitles, Picture-in-Picture, fullscreen, auto-hiding controls, keyboard shortcuts, error recovery, end screen, resume and Media Session integration. In-app iframe mode for vidsrc embeds and embed mode for AniPm. |
+| **Custom player** | Play/pause, 10-second skip, drag-to-seek progress bar with buffered ranges and hover tooltip, volume, mute, speed, source switching, WebVTT subtitles, Picture-in-Picture, fullscreen, auto-hiding controls, keyboard shortcuts, error recovery, end screen, resume and Media Session integration. In-app iframe mode for vidfast embeds and embed mode for AniPm. |
 | **Library** | Watchlist and progress stored in `localStorage` under `xstreamone:*`; live header badge; Continue Watching on the home page. Data saved under legacy `orvessa:*`, `kuvio:*`, `reelhaven:*` or `bestone:*` keys migrates automatically. |
 | **Sources** | Three Cloudstream repositories listed for reference — **NetMirror**, **Phisher Repo** and the **Mega Repository** — with provider metadata, search, filters, per-repository pages, a same-origin icon proxy and an Add to Cloudstream button. The Sources page is metadata only; watchable content lives in the unified catalogue. |
 
@@ -29,7 +29,7 @@
 
 `server/sources.mjs` talks to the NewTV backend behind the NetMirror provider. The upstream HLS copies are ~10-minute promos, not the feature film, so the app does not use them as the primary player:
 
-- **Primary** — every movie and series title is matched to an IMDb id through the shared matcher in `server/imdb.mjs` and shaped into a `playMode: 'iframe'` source pointing at `https://vidsrc.si/embed/movie/<tt>` or `/embed/tv/<tt>/<season>/<episode>`. Series list one source per episode (`S1 E1 · Pilot`).
+- **Primary** — every movie and series title is matched to an IMDb id through the shared matcher in `server/imdb.mjs` and shaped into a `playMode: 'iframe'` source pointing at `https://vidfast.vc/movie/<tt>` or `/tv/<tt>/<season>/<episode>`. Series list one source per episode (`S1 E1 · Pilot`).
 - **Fallback** — when no IMDb match exists, the original same-origin HLS chain stays available: the adapter resolves the rotating NewTV API base via `checknewtv.php`, fetches `player.php`, rewrites every playlist URI to `/api/v1/sources/netmirror/hls/...` and `/hls-seg/...`, caches playlists for five minutes, propagates the page token and sniffs segment content types. The player loads hls.js 1.5.17 (<code>public/vendor/hls.min.js</code>) when MSE is available.
 - **Relay fallback** — failed direct NewTV JSON requests are retried through `https://r.jina.ai/<url>` and unwrapped.
 
@@ -41,7 +41,7 @@ NetMirror ids look like `netmirror:<ott>:<id>` (`ott` = `nf`, `pv` or `hs`).
 
 - **Detail** parses JSON-LD plus the info list and download rows into ranked quality variants.
 - **Playback** runs the full download handshake server-side: `ymdl.store/download/<slug>?v=N` → `/go/<token>` → `drivenext` redirect → HTML interstitial that POSTs `/dl/generate_link.php?token=...` → signed `moviesdl.site` MP4 URL. The signed URL is cached until shortly before `expires`. Locally the stream route proxies Range requests; on Vercel it answers `302` to the signed CDN URL.
-- **Fallback** — a title with no downloadable variants, or a dead signed URL, gets an IMDb-matched `vidsrc.si` iframe source (`label: 'Backup player'`, `playMode: 'iframe'`).
+- **Fallback** — a title with no downloadable variants, or a dead signed URL, gets an IMDb-matched `vidfast.vc` iframe source (`label: 'Backup player'`, `playMode: 'iframe'`).
 
 YoMovies ids look like `yomovies:<slug>`.
 
@@ -50,7 +50,7 @@ YoMovies ids look like `yomovies:<slug>`.
 `server/sources-phisher.mjs` implements the two reachable Phisher Repo providers:
 
 - **AniPm** — browse, search and series detail with episodes, sub/dub flags and artwork. Playback resolves the provider's Settlar session handshake into a signed embed URL (`playMode: 'embed'`) opened in-app through the player's embed panel.
-- **YTS** — movie list, search and details. Torrent rows are kept only as metadata; no magnet link is ever built or exposed. Every title resolves through the shared IMDb matcher to one `HD` `playMode: 'iframe'` source (`vidsrc.si/embed/movie/<tt>`), so playback stays in the app. The stream route returns `{ ok, type: 'embed', provider: 'yts', url, imdbId, title }`.
+- **YTS** — movie list, search and details. Torrent rows are kept only as metadata; no magnet link is ever built or exposed. Every title resolves through the shared IMDb matcher to one `HD` `playMode: 'iframe'` source (`vidfast.vc/movie/<tt>`), so playback stays in the app. The stream route returns `{ ok, type: 'embed', provider: 'yts', url, imdbId, title }`.
 
 The **Mega Repository** routes aggregate every NetMirror OTT section, both Phisher providers and YoMovies into one round-robin feed.
 
@@ -102,7 +102,7 @@ The repository is a zero-build Vercel project; `vercel.json` wires it up (Framew
 - `/`, extension-less SPA routes and all of `/api` + `/api/*` rewrite to the single Function at `api/index.mjs`. `/index.html` redirects to `/`.
 - The HTML shell lives in `server/data/index.html` and ships with the Function via `functions["api/index.mjs"].includeFiles`.
 - Token/cookie signing keys derive from the deployment (`VERCEL_URL` + commit SHA + environment), so all Function instances agree and cold starts keep working.
-- Security headers and CSP for CDN files and the Function come from `vercel.json`: same-origin default, `frame-src` limited to `'self'` and `https://vidsrc.si`, `media-src` limited to `'self'`, `blob:` and `https://*.moviesdl.site`, `connect-src` limited to `'self'`, `blob:` and `https://tv.imgcdn.kim`.
+- Security headers and CSP for CDN files and the Function come from `vercel.json`: same-origin default, `frame-src` limited to `'self'` and `https://vidfast.vc`, `media-src` limited to `'self'`, `blob:`, `https://*.moviesdl.site` and `https://*.googleusercontent.com`, `connect-src` limited to `'self'`, `blob:` and `https://tv.imgcdn.kim`.
 - On Vercel the YoMovies stream route answers `302` to the freshly signed `moviesdl.site` URL rather than proxying the whole film through the serverless function.
 
 ---
@@ -169,7 +169,7 @@ xstreamone/
 ├── server/
 │   ├── index.mjs             Node entry point
 │   ├── app.mjs               request handler: gate, private API, proxies, static + SPA fallback
-│   ├── imdb.mjs              shared IMDb title matcher + vidsrc embed URL builder
+│   ├── imdb.mjs              shared IMDb title matcher + vidfast embed URL builder
 │   ├── catalog.mjs           SRT→VTT helper
 │   ├── repos.mjs             Cloudstream repository metadata feeds
 │   ├── sources.mjs           NetMirror/NewTV adapter + HLS proxy
@@ -214,7 +214,7 @@ npm test
 ## Honest limits
 
 - NetMirror, YoMovies, AniPm and YTS depend on live third-party services. If an upstream is down, blocks the host or changes its API, its pool shrinks or returns a clean `502` while the other sources keep working.
-- NetMirror's real playback uses `vidsrc.si` embeds matched by IMDb id; upstream HLS is kept only as a fallback because those copies are ~10-minute promos. Obscure titles with no IMDb match fall back to the promo HLS or show an error.
+- NetMirror's real playback uses `vidfast.vc` embeds matched by IMDb id; upstream HLS is kept only as a fallback because those copies are ~10-minute promos. Obscure titles with no IMDb match fall back to the promo HLS or show an error.
 - YoMovies playback depends on the `ymdl.store` / `drivenext` / `moviesdl.site` chain and signed URLs that expire; the resolver follows the current handshake and answers `302` on Vercel. Every client network still needs `moviesdl.site` reachable for direct variants.
 - YTS titles use the shared IMDb matcher to reach the same in-app embed; a YTS title with no IMDb match returns `502` rather than a torrent handoff.
 - AniPm embeds render inside the player shell; when the provider's embed refuses framing, the player exposes the signed link in the embed panel.

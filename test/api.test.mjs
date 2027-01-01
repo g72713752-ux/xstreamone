@@ -273,7 +273,7 @@ describe('shell, security and static files', () => {
     const csp = res.headers.get('content-security-policy');
     assert.match(csp, /default-src 'self'/);
     assert.match(csp, /frame-ancestors 'none'/);
-    assert.match(csp, /frame-src 'self' https:\/\/vidsrc\.si/);
+    assert.match(csp, /frame-src 'self' https:\/\/vidfast\.vc/);
     assert.match(csp, /object-src 'none'/);
     assert.ok(!/archive\.org/.test(csp), 'archive.org is not in CSP');
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
@@ -794,8 +794,8 @@ describe('netmirror content API', () => {
     assert.equal(body.sources.length, 1);
     assert.equal(body.sources[0].label, 'HD');
     assert.equal(body.sources[0].playMode, 'iframe');
-    assert.equal(body.sources[0].provider, 'vidsrc');
-    assert.equal(body.sources[0].streamUrl, 'https://vidsrc.si/embed/movie/tt1234567');
+    assert.equal(body.sources[0].provider, 'vidfast');
+    assert.equal(body.sources[0].streamUrl, 'https://vidfast.vc/movie/tt1234567');
   });
 
   test('NetMirror series episodes resolve to per-episode iframe embeds', async () => {
@@ -806,7 +806,7 @@ describe('netmirror content API', () => {
     assert.equal(body.sources.length, 1);
     assert.equal(body.sources[0].label, 'S1 E1 · Pilot');
     assert.equal(body.sources[0].playMode, 'iframe');
-    assert.equal(body.sources[0].streamUrl, 'https://vidsrc.si/embed/tv/tt7654321/1/1');
+    assert.equal(body.sources[0].streamUrl, 'https://vidfast.vc/tv/tt7654321/1/1');
   });
 
   test('NetMirror titles without an IMDb match keep the HLS fallback', async () => {
@@ -1151,13 +1151,13 @@ describe('phisher and mega content API', () => {
       width: 0,
       size: 0,
       playMode: 'iframe',
-      provider: 'vidsrc',
-      streamUrl: 'https://vidsrc.si/embed/movie/tt7000001',
+      provider: 'vidfast',
+      streamUrl: 'https://vidfast.vc/movie/tt7000001',
     }]);
     assert.ok(!/magnet/i.test(JSON.stringify(body)), 'no magnet link in YTS detail');
     const explicit = await (await phGet('/api/v1/sources/phisher/movie/yts/59302')).json();
     assert.equal(explicit.imdbId, 'tt7000002');
-    assert.equal(explicit.sources[0].streamUrl, 'https://vidsrc.si/embed/movie/tt7000002');
+    assert.equal(explicit.sources[0].streamUrl, 'https://vidfast.vc/movie/tt7000002');
   });
 
   test('AniPm stream resolves the Settlar embed session', async () => {
@@ -1180,7 +1180,7 @@ describe('phisher and mega content API', () => {
     assert.equal(body.ok, true);
     assert.equal(body.type, 'embed');
     assert.equal(body.provider, 'yts');
-    assert.equal(body.url, 'https://vidsrc.si/embed/movie/tt7000001');
+    assert.equal(body.url, 'https://vidfast.vc/movie/tt7000001');
     assert.equal(body.imdbId, 'tt7000001');
     assert.equal(body.title, 'From the Ashes');
     assert.ok(!/magnet|\.torrent/i.test(JSON.stringify(body)));
@@ -1199,7 +1199,7 @@ describe('phisher and mega content API', () => {
     assert.equal(yts.playMode, 'iframe');
     assert.equal(yts.sources.length, 1);
     assert.equal(yts.sources[0].playMode, 'iframe');
-    assert.equal(yts.sources[0].streamUrl, 'https://vidsrc.si/embed/movie/tt7000001');
+    assert.equal(yts.sources[0].streamUrl, 'https://vidfast.vc/movie/tt7000001');
     assert.ok(!('url' in yts.sources[0]));
 
     assert.equal((await phGet('/api/v1/movies/phisher%3Aanipm%3A999')).status, 502);
@@ -1313,7 +1313,7 @@ describe('phisher and mega content API', () => {
     assert.equal(body.variants.length, 0);
     assert.equal(body.sources[0].label, 'Backup player');
     assert.equal(body.sources[0].playMode, 'iframe');
-    assert.equal(body.sources[0].streamUrl, 'https://vidsrc.si/embed/movie/tt7838252');
+    assert.equal(body.sources[0].streamUrl, 'https://vidfast.vc/movie/tt7838252');
     const shaped = await (await phGet(`/api/v1/movies/yomovies%3A${YM_KGF_SLUG}`)).json();
     assert.equal(shaped.sources[0].playMode, 'iframe');
   });
@@ -1343,7 +1343,7 @@ describe('phisher and mega content API', () => {
   test('YTS playback links to the same IMDb embed as NetMirror for the same film title', async () => {
     // Both adapters route through the shared matcher, so matching titles agree.
     const yts = await (await phGet('/api/v1/sources/phisher/movie/yts/59302')).json();
-    assert.equal(yts.sources[0].streamUrl, 'https://vidsrc.si/embed/movie/tt7000002');
+    assert.equal(yts.sources[0].streamUrl, 'https://vidfast.vc/movie/tt7000002');
   });
 });
 

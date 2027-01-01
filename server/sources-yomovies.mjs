@@ -599,7 +599,7 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
           width: 0,
           size: 0,
           playMode: 'iframe',
-          provider: 'vidsrc',
+          provider: 'vidfast',
           streamUrl: imdbEmbedUrl(imdbId, { kind }),
         };
       }
