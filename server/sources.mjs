@@ -146,8 +146,11 @@ export function createSources(options = {}) {
       headers: { ...NEWTV_BASE_HEADERS, ...headers },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : 'no response'} for ${url}`);
-    const text = await res.text();
+    const text = res ? await res.text() : '';
+    if (!res || !res.ok) {
+      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 140);
+      throw new Error(`HTTP ${res ? res.status : 'no response'} for ${url}${snippet ? ` — ${snippet}` : ''}`);
+    }
     if (text.length > 2 * 1024 * 1024) throw new Error(`NewTV response too large: ${url}`);
     return JSON.parse(text);
   }
