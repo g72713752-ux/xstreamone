@@ -312,6 +312,14 @@ export function createApp(options = {}) {
     sendJson(req, res, status, { error: message, code }, extraHeaders, 'no-store');
   }
 
+  // Upstream failures carry a short reason in the JSON so a deployment can be
+  // diagnosed from the response itself (Vercel logs are not always at hand).
+  function upstreamError(req, res, message, err) {
+    const detail = String((err && err.message) || err || '').slice(0, 300);
+    if (detail) console.warn(`[xstreamone] ${message}: ${detail}`);
+    return sendJson(req, res, 502, { error: message, code: 'SOURCE_UNAVAILABLE', detail }, {}, 'no-store');
+  }
+
   function sendBuffer(req, res, status, buf, type, cache) {
     res.writeHead(status, {
       'Content-Type': type,
@@ -755,16 +763,16 @@ export function createApp(options = {}) {
       if (id.startsWith('netmirror:')) {
         try {
           return sendJson(req, res, 200, await shapeNetmirrorMovie(id));
-        } catch {
-          return sendError(req, res, 502, 'NetMirror details unavailable', 'SOURCE_UNAVAILABLE');
+        } catch (err) {
+          return upstreamError(req, res, 'NetMirror details unavailable', err);
         }
       }
       // Phisher Repo content ids (phisher:<provider>:<rawId>).
       if (/^phisher:[a-z0-9]+:.+$/i.test(id)) {
         try {
           return sendJson(req, res, 200, await shapePhisherMovie(id));
-        } catch {
-          return sendError(req, res, 502, 'Phisher Repo details unavailable', 'SOURCE_UNAVAILABLE');
+        } catch (err) {
+          return upstreamError(req, res, 'Phisher Repo details unavailable', err);
         }
       }
       return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
@@ -774,15 +782,15 @@ export function createApp(options = {}) {
     if (pathname === '/api/v1/catalog') {
       try {
         return sendJson(req, res, 200, await unified.list(Object.fromEntries(sp.entries())));
-      } catch {
-        return sendError(req, res, 502, 'Unified catalogue unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'Unified catalogue unavailable', err);
       }
     }
     if (pathname === '/api/v1/catalog/meta') {
       try {
         return sendJson(req, res, 200, await unified.meta());
-      } catch {
-        return sendError(req, res, 502, 'Unified catalogue metadata unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'Unified catalogue metadata unavailable', err);
       }
     }
     if (pathname === '/api/v1/catalog/random') {
@@ -790,8 +798,8 @@ export function createApp(options = {}) {
         const item = await unified.random();
         if (!item) return sendError(req, res, 404, 'Catalogue is empty', 'EMPTY_CATALOGUE');
         return sendJson(req, res, 200, item, {}, 'no-store');
-      } catch {
-        return sendError(req, res, 502, 'Unified catalogue unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'Unified catalogue unavailable', err);
       }
     }
     if (pathname === '/api/v1/health') {
@@ -872,8 +880,8 @@ export function createApp(options = {}) {
           200,
           await sources.home({ ott: sourceOtt, limit: clampInt(sp.get('limit'), 1, 60, 24) }),
         );
-      } catch {
-        return sendError(req, res, 502, 'NetMirror feed unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'NetMirror feed unavailable', err);
       }
     }
     m = pathname.match(/^\/api\/v1\/sources\/netmirror\/search$/);
@@ -887,8 +895,8 @@ export function createApp(options = {}) {
           200,
           await sources.search({ q, ott: sourceOtt, limit: clampInt(sp.get('limit'), 1, 48, 24) }),
         );
-      } catch {
-        return sendError(req, res, 502, 'NetMirror search unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'NetMirror search unavailable', err);
       }
     }
     m = pathname.match(/^\/api\/v1\/sources\/netmirror\/movie\/([^/]+)$/);
@@ -901,8 +909,8 @@ export function createApp(options = {}) {
           ...item,
           sources: shapeNetmirrorSources(item, sourceOtt),
         });
-      } catch {
-        return sendError(req, res, 502, 'NetMirror details unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'NetMirror details unavailable', err);
       }
     }
     m = pathname.match(/^\/api\/v1\/sources\/netmirror\/stream\/([^/]+)$/);
@@ -915,8 +923,8 @@ export function createApp(options = {}) {
         const playlist = `/api/v1/sources/netmirror/hls/${encodeURIComponent(id)}?ott=${encodeURIComponent(sourceOtt)}${pageToken ? `&xso_token=${encodeURIComponent(pageToken)}` : ''}`;
         res.writeHead(302, { Location: playlist, 'Cache-Control': 'no-store', 'Content-Length': '0' });
         return res.end();
-      } catch {
-        return sendError(req, res, 502, 'NetMirror stream unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'NetMirror stream unavailable', err);
       }
     }
     m = pathname.match(/^\/api\/v1\/sources\/netmirror\/hls\/([^/]+)$/);
@@ -929,8 +937,8 @@ export function createApp(options = {}) {
           ? await sources.hlsVariant(id, sourceOtt, clampInt(sp.get('u'), 0, 64, 0), pageToken)
           : await sources.hlsMaster(id, sourceOtt, pageToken);
         return sendBuffer(req, res, 200, Buffer.from(text, 'utf8'), 'application/vnd.apple.mpegurl; charset=utf-8', 'private, max-age=60');
-      } catch {
-        return sendError(req, res, 502, 'NetMirror playlist unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'NetMirror playlist unavailable', err);
       }
     }
     m = pathname.match(/^\/api\/v1\/sources\/netmirror\/hls-seg\/([^/]+)$/);
@@ -945,8 +953,8 @@ export function createApp(options = {}) {
           clampInt(sp.get('s'), 0, 8192, 0),
         );
         return sendBuffer(req, res, 200, buf, type, 'private, max-age=3600');
-      } catch {
-        return sendError(req, res, 502, 'NetMirror segment unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'NetMirror segment unavailable', err);
       }
     }
     if (pathname === '/api/v1/sources/image') {
@@ -969,8 +977,8 @@ export function createApp(options = {}) {
           200,
           await phisher.home({ provider, limit: clampInt(sp.get('limit'), 1, 48, 24) }),
         );
-      } catch {
-        return sendError(req, res, 502, 'Phisher Repo feed unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'Phisher Repo feed unavailable', err);
       }
     }
     if (pathname === '/api/v1/sources/phisher/search') {
@@ -987,8 +995,8 @@ export function createApp(options = {}) {
           200,
           await phisher.search({ q, provider, limit: clampInt(sp.get('limit'), 1, 48, 24) }),
         );
-      } catch {
-        return sendError(req, res, 502, 'Phisher Repo search unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'Phisher Repo search unavailable', err);
       }
     }
     m = pathname.match(/^\/api\/v1\/sources\/phisher\/movie\/([^/]+)\/([^/]+)$/);
@@ -1002,8 +1010,8 @@ export function createApp(options = {}) {
       try {
         const item = await phisher.movie(provider, id);
         return sendJson(req, res, 200, { ...item, sources: phisher.sourcesFor(item) });
-      } catch {
-        return sendError(req, res, 502, 'Phisher Repo details unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'Phisher Repo details unavailable', err);
       }
     }
     m = pathname.match(/^\/api\/v1\/sources\/phisher\/stream\/([^/]+)\/([^/]+)$/);
@@ -1021,8 +1029,8 @@ export function createApp(options = {}) {
           hash: sp.get('hash'),
         });
         return sendJson(req, res, 200, { ok: true, ...out }, {}, 'no-store');
-      } catch {
-        return sendError(req, res, 502, 'Phisher Repo stream unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'Phisher Repo stream unavailable', err);
       }
     }
 
@@ -1030,8 +1038,8 @@ export function createApp(options = {}) {
     if (pathname === '/api/v1/sources/mega/home') {
       try {
         return sendJson(req, res, 200, await mega.home({ limit: clampInt(sp.get('limit'), 1, 48, 24) }));
-      } catch {
-        return sendError(req, res, 502, 'Mega Repository feed unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'Mega Repository feed unavailable', err);
       }
     }
     if (pathname === '/api/v1/sources/mega/search') {
@@ -1039,8 +1047,8 @@ export function createApp(options = {}) {
       if (!q) return sendError(req, res, 400, 'Missing required query parameter: q', 'MISSING_QUERY');
       try {
         return sendJson(req, res, 200, await mega.search({ q, limit: clampInt(sp.get('limit'), 1, 48, 24) }));
-      } catch {
-        return sendError(req, res, 502, 'Mega Repository search unavailable', 'SOURCE_UNAVAILABLE');
+      } catch (err) {
+        return upstreamError(req, res, 'Mega Repository search unavailable', err);
       }
     }
     m = pathname.match(/^\/api\/v1\/sources\/mega\/movie\/([^/]+)$/);
@@ -1050,15 +1058,15 @@ export function createApp(options = {}) {
       if (id.startsWith('netmirror:')) {
         try {
           return sendJson(req, res, 200, await shapeNetmirrorMovie(id));
-        } catch {
-          return sendError(req, res, 502, 'Mega Repository details unavailable', 'SOURCE_UNAVAILABLE');
+        } catch (err) {
+          return upstreamError(req, res, 'Mega Repository details unavailable', err);
         }
       }
       if (/^phisher:[a-z0-9]+:.+$/i.test(id)) {
         try {
           return sendJson(req, res, 200, await shapePhisherMovie(id));
-        } catch {
-          return sendError(req, res, 502, 'Mega Repository details unavailable', 'SOURCE_UNAVAILABLE');
+        } catch (err) {
+          return upstreamError(req, res, 'Mega Repository details unavailable', err);
         }
       }
       return sendError(req, res, 404, 'Source item not found', 'SOURCE_NOT_FOUND');
