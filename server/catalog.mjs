@@ -260,6 +260,13 @@ export function createCatalog(raw) {
     };
   }
 
+  // Every matching movie with its query score, unfiltered by pagination.
+  // Used by the unified catalogue to merge the archive with live sources.
+  function all(query = {}) {
+    const q = String(query.q || query.search || '').trim();
+    return { q, entries: filterList(query) };
+  }
+
   function related(id, limit = 8) {
     const m = byId.get(id);
     if (!m) return null;
@@ -394,6 +401,7 @@ export function createCatalog(raw) {
     summary,
     detail,
     list,
+    all,
     get,
     related,
     genres,

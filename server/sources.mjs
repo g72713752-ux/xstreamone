@@ -103,6 +103,17 @@ async function mapLimit(items, limit, fn) {
   return out.filter(Boolean);
 }
 
+function cacheSet(map, key, value, maxEntries) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) map.delete(map.keys().next().value);
+}
+
+function withTokenParam(url, token) {
+  if (!token) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}xso_token=${encodeURIComponent(token)}`;
+}
+
 export function createSources(options = {}) {
   const {
     fetchImpl = fetch,
@@ -115,6 +126,20 @@ export function createSources(options = {}) {
   const homeCache = new Map();
   const searchCache = new Map();
   const detailCache = new Map();
+  // Lightweight poster lookup populated by every normalise pass so poster
+  // requests for series do not have to reload every season's episode list.
+  const posterLookup = new Map();
+
+  function rememberPoster(ott, id, poster, referer, title) {
+    const value = String(poster || '').trim();
+    if (!value) return;
+    cacheSet(
+      posterLookup,
+      `${ott}:${String(id)}`,
+      { poster: value, referer: String(referer || '').trim(), title: String(title || '').trim() },
+      2000,
+    );
+  }
 
   async function fetchJson(url, headers = {}) {
     const res = await fetchImpl(url, {
@@ -188,6 +213,7 @@ export function createSources(options = {}) {
         season: Number.parseInt(String(e.s || '').replace(/\D/g, ''), 10) || seasons[0]?.number || 1,
         runtime: parseRuntime(e.time),
       }));
+    if (posterTemplate) rememberPoster(ott, id, posterFromTemplate(posterTemplate, id), referer, title);
     return {
       id: `netmirror:${ott}:${id}`,
       repo: 'netmirror',
@@ -239,7 +265,7 @@ export function createSources(options = {}) {
     };
   }
 
-  async function episodesForSeason(item, seasonId, ott) {
+  async function episodesForSeason(item, seasonId, ott, seasonNumber) {
     const base = await resolveApiBase();
     const out = [];
     let page = 1;
@@ -254,7 +280,7 @@ export function createSources(options = {}) {
             id: String(e.id),
             title: String(e.t || '').trim() || `Episode ${out.length + 1}`,
             episode: Number.parseInt(String(e.ep || '').replace(/\D/g, ''), 10) || out.length + 1,
-            season: Number.parseInt(String(e.s || '').replace(/\D/g, ''), 10) || null,
+            season: Number.parseInt(String(e.s || '').replace(/\D/g, ''), 10) || seasonNumber || 1,
             runtime: parseRuntime(e.time),
           });
         }
@@ -266,9 +292,11 @@ export function createSources(options = {}) {
   }
 
   async function netmirrorHome({ ott = 'nf', limit = 24 } = {}) {
-    const key = String(ott);
-    const cached = homeCache.get(key);
     const max = Math.min(60, Math.max(1, Number(limit) || 24));
+    // Keying by limit matters: a small first request must not truncate a
+    // later larger one.
+    const key = `${ott}:${max}`;
+    const cached = homeCache.get(key);
     if (cached && now() - cached.at < HOME_TTL_MS) {
       return { ...cached.value, items: cached.value.items.slice(0, max) };
     }
@@ -312,6 +340,7 @@ export function createSources(options = {}) {
       if (!item) return null;
       if (!item.poster && posterTemplate) item.poster = posterFromTemplate(posterTemplate, pick.id);
       if (!item.posterReferer) item.posterReferer = referer;
+      rememberPoster(ott, pick.id, item.poster, item.posterReferer, item.title);
       return { ...item, collection: pick.category };
     });
 
@@ -322,16 +351,16 @@ export function createSources(options = {}) {
       categories: categories.slice(0, 12).map((c) => ({ title: c.title, count: c.ids.length })),
       items: detailed,
     };
-    homeCache.set(key, { at: now(), value });
+    cacheSet(homeCache, key, { at: now(), value }, 60);
     return value;
   }
 
   async function netmirrorSearch({ q, ott = 'nf', limit = 24 } = {}) {
     const query = String(q || '').trim();
     if (!query) throw new Error('Missing search query');
-    const key = `${ott}:${query.toLowerCase()}`;
-    const cached = searchCache.get(key);
     const max = Math.min(48, Math.max(1, Number(limit) || 24));
+    const key = `${ott}:${query.toLowerCase()}:${max}`;
+    const cached = searchCache.get(key);
     if (cached && now() - cached.at < SEARCH_TTL_MS) {
       return { ...cached.value, items: cached.value.items.slice(0, max) };
     }
@@ -343,7 +372,7 @@ export function createSources(options = {}) {
     const results = (data.searchResult || []).filter((r) => r && r.id);
     if (!results.length) {
       const value = { q: query, ott, ottLabel: NETMIRROR_OTTS[ott] || ott, fetchedAt: now(), items: [] };
-      searchCache.set(key, { at: now(), value });
+      cacheSet(searchCache, key, { at: now(), value }, 200);
       return value;
     }
     const posterTemplate = (data.imgcdn || data.detailsimgcdn || '').trim();
@@ -358,10 +387,11 @@ export function createSources(options = {}) {
       if (!item.title || item.title === String(r.id)) item.title = String(r.t || item.title);
       if (!item.poster && posterTemplate) item.poster = posterFromTemplate(posterTemplate, r.id);
       if (!item.posterReferer) item.posterReferer = referer;
+      rememberPoster(ott, r.id, item.poster, item.posterReferer, item.title);
       return item;
     });
     const value = { q: query, ott, ottLabel: NETMIRROR_OTTS[ott] || ott, fetchedAt: now(), items: detailed };
-    searchCache.set(key, { at: now(), value });
+    cacheSet(searchCache, key, { at: now(), value }, 200);
     return value;
   }
 
@@ -377,7 +407,7 @@ export function createSources(options = {}) {
       for (const season of item.seasons) {
         if (season.id === item.rawId) continue;
         try {
-          const episodes = await episodesForSeason(item, season.id, ott);
+          const episodes = await episodesForSeason(item, season.id, ott, season.number);
           for (const e of episodes) {
             if (!seenEpisodeIds.has(e.id)) {
               seenEpisodeIds.add(e.id);
@@ -388,141 +418,217 @@ export function createSources(options = {}) {
           // Keep whatever episodes we already have for this season set.
         }
       }
-      item.episodes = [...item.episodes, ...extra];
+      item.episodes = [...item.episodes, ...extra].sort(
+        (a, b) => (a.season || 1) - (b.season || 1) || (a.episode || 0) - (b.episode || 0),
+      );
     }
     const value = { ...item, fetchedAt: now() };
-    detailCache.set(key, { at: now(), value });
+    cacheSet(detailCache, key, { at: now(), value }, 400);
     return value;
   }
 
   // ---- HLS playlist proxying ----
-  // The NewTV streams are M3U8 playlists pointing at third-party CDNs. The
-  // site rewrites every URI to a same-origin route so playback works under
-  // the strict CSP and no upstream host needs to be allow-listed.
+  // NewTV streams are M3U8 playlists pointing at third-party CDNs. Every URI
+  // — plain lines and URI="..." attributes on any tag, relative or absolute —
+  // is resolved against the playlist that carried it and rewritten to a
+  // same-origin route so playback works under the strict CSP. Parsed master
+  // and variant playlists are cached, so segment requests index into the
+  // cached resource list instead of refetching a playlist for every chunk.
 
-  const masterCache = new Map();
-  const MASTER_TTL_MS = 5 * 60 * 1000;
+  const playlistCache = new Map();
+  const variantCache = new Map();
+  const PLAYLIST_TTL_MS = 5 * 60 * 1000;
+  const MAX_PLAYLIST_CHARS = 2 * 1024 * 1024;
+  const MAX_PLAYLIST_ENTRIES = 300;
 
-  function proxyBase(id, ott) {
-    return `/api/v1/sources/netmirror/hls/${encodeURIComponent(id)}?ott=${encodeURIComponent(ott)}`;
+  function isMasterPlaylist(text) {
+    return /^#EXT-X-(?:STREAM-INF|MEDIA|I-FRAME-STREAM-INF|SESSION-KEY|SESSION-DATA):/m.test(text);
   }
 
-  function rewriteLines(text, rewrite) {
-    return text
-      .split(/\r?\n/)
-      .map((line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return line;
-        if (trimmed.startsWith('#')) {
-          return trimmed.startsWith('#EXT-X-MEDIA:')
-            ? line.replace(/URI="([^"]+)"/g, (_, uri) => `URI="${rewrite(uri.trim())}"`)
-            : line;
-        }
-        return rewrite(trimmed);
-      })
-      .join('\n');
-  }
-
-  async function masterFor(id, ott) {
-    const key = `${ott}:${id}`;
-    const cached = masterCache.get(key);
-    if (cached && now() - cached.at < MASTER_TTL_MS) return cached.value;
-    const stream = await getStream(id, ott);
-    const res = await fetchImpl(stream.url, {
-      headers: { ...NEWTV_BASE_HEADERS, Referer: stream.referer || undefined, Accept: '*/*' },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res || !res.ok) throw new Error(`NewTV playlist unavailable: HTTP ${res ? res.status : 'no response'}`);
-    const text = await res.text();
-    if (text.length > 512 * 1024) throw new Error('NewTV playlist too large');
-    const value = { text, referer: stream.referer, url: stream.url };
-    masterCache.set(key, { at: now(), value });
-    if (masterCache.size > 200) masterCache.delete(masterCache.keys().next().value);
-    return value;
-  }
-
-  function playlistUris(text) {
-    const out = [];
-    for (const line of text.split(/\r?\n/)) {
+  // Every URI in the playlist, in the same left-to-right order used by
+  // rewritePlaylist, resolved against the playlist URL that contained it.
+  function extractUris(text, baseUrl) {
+    const uris = [];
+    for (const line of String(text).split(/\r?\n/)) {
       const t = line.trim();
       if (!t) continue;
       if (t.startsWith('#')) {
-        if (t.startsWith('#EXT-X-MEDIA:')) {
-          const m = /URI="([^"]+)"/.exec(t);
-          if (m) out.push(m[1]);
+        const re = /URI="([^"]*)"/g;
+        let m;
+        while ((m = re.exec(t))) {
+          const uri = m[1].trim();
+          if (uri) uris.push(resolveUrl(uri, baseUrl));
         }
         continue;
       }
-      out.push(t);
+      uris.push(resolveUrl(t, baseUrl));
     }
-    return out;
+    return uris;
   }
 
-  async function hlsMaster(id, ott = 'nf') {
-    const { text } = await masterFor(id, ott);
-    const base = proxyBase(id, ott);
-    let i = 0;
-    const rewritten = text
+  function rewritePlaylist(text, makeUrl) {
+    let index = 0;
+    return String(text)
       .split(/\r?\n/)
       .map((line) => {
         const t = line.trim();
         if (!t) return line;
-        if (t.startsWith('#EXT-X-MEDIA:')) {
-          return line.replace(/URI="[^"]+"/g, () => `URI="${base}&u=${i++}"`);
+        if (t.startsWith('#')) {
+          return line.replace(/URI="([^"]*)"/g, (match, raw) => {
+            const uri = raw.trim();
+            if (!uri) return match;
+            return `URI="${makeUrl(index++)}"`;
+          });
         }
-        if (t.startsWith('#')) return line;
-        return `${base}&u=${i++}`;
+        return makeUrl(index++);
       })
       .join('\n');
-    return `${rewritten.trimEnd()}\n`;
   }
 
-  async function hlsVariant(id, ott = 'nf', index = 0) {
-    const { text, referer, url } = await masterFor(id, ott);
-    const uris = playlistUris(text);
-    const slot = Number(index) % Math.max(1, uris.length);
-    const target = resolveUrl(uris[slot], url);
-    if (!target) throw new Error('NewTV playlist has no variants');
-    const res = await fetchImpl(target, {
+  function normalizedIndex(index, length) {
+    if (!length) return 0;
+    const n = Number.parseInt(index, 10);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return n % length;
+  }
+
+  function detectSegmentType(buf, contentType, url) {
+    const raw = String(contentType || '').split(';')[0].trim().toLowerCase();
+    if (buf.length >= 6 && buf.subarray(0, 6).toString('ascii') === 'WEBVTT') {
+      return 'text/vtt; charset=utf-8';
+    }
+    if (buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '#EXTM') {
+      return 'application/vnd.apple.mpegurl; charset=utf-8';
+    }
+    if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+      const brand = buf.subarray(8, 12).toString('ascii');
+      if (/^(?:avif|avis|heic|heix|mif1|msf1)$/.test(brand)) return raw.startsWith('image/') ? raw : 'image/avif';
+      return 'video/mp4';
+    }
+    if (buf.length > 0 && buf[0] === 0x47) return 'video/mp2t';
+    if (/\.vtt(?:$|\?)/i.test(url || '')) return 'text/vtt; charset=utf-8';
+    if (/\.(?:m4s|mp4)(?:$|\?)/i.test(url || '')) return 'video/mp4';
+    if (/\.ts(?:$|\?)/i.test(url || '')) return 'video/mp2t';
+    if (raw.startsWith('video/') || raw.startsWith('audio/') || raw.startsWith('image/')) return raw;
+    if (raw.startsWith('text/')) return raw === 'text/vtt' ? 'text/vtt; charset=utf-8' : raw;
+    return 'application/octet-stream';
+  }
+
+  async function fetchPlaylist(url, referer, label) {
+    const res = await fetchImpl(url, {
       headers: { ...NEWTV_BASE_HEADERS, Referer: referer || undefined, Accept: '*/*' },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res || !res.ok) throw new Error(`NewTV variant unavailable: HTTP ${res ? res.status : 'no response'}`);
-    const body = await res.text();
-    if (body.length > 2 * 1024 * 1024) throw new Error('NewTV variant playlist too large');
-    const base = proxyBase(id, ott);
-    let segment = 0;
-    const rewritten = rewriteLines(body, (uri) =>
-      /^https?:\/\//i.test(uri) ? `${base}&u=${slot}&s=${segment++}` : uri,
-    );
+    if (!res || !res.ok) throw new Error(`NewTV ${label} unavailable: HTTP ${res ? res.status : 'no response'}`);
+    const text = await res.text();
+    if (text.length > MAX_PLAYLIST_CHARS) throw new Error(`NewTV ${label} too large`);
+    return text;
+  }
+
+  async function loadPlaylist(id, ott) {
+    const key = `${ott}:${id}`;
+    const cached = playlistCache.get(key);
+    if (cached && now() - cached.at < PLAYLIST_TTL_MS) return cached;
+    const stream = await getStream(id, ott);
+    const text = await fetchPlaylist(stream.url, stream.referer, 'playlist');
+    const entry = {
+      at: now(),
+      url: stream.url,
+      referer: stream.referer,
+      text,
+      master: isMasterPlaylist(text),
+      uris: extractUris(text, stream.url),
+    };
+    cacheSet(playlistCache, key, entry, MAX_PLAYLIST_ENTRIES);
+    return entry;
+  }
+
+  function directVariant(id, ott, entry) {
+    const key = `${ott}:${id}:0`;
+    const cached = variantCache.get(key);
+    if (cached && now() - cached.at < PLAYLIST_TTL_MS) return cached;
+    const variant = { at: entry.at, url: entry.url, referer: entry.referer, text: entry.text, uris: entry.uris };
+    cacheSet(variantCache, key, variant, MAX_PLAYLIST_ENTRIES * 2);
+    return variant;
+  }
+
+  async function variantFor(id, ott, slot, entry) {
+    const key = `${ott}:${id}:${slot}`;
+    const cached = variantCache.get(key);
+    if (cached && now() - cached.at < PLAYLIST_TTL_MS) return cached;
+    const target = entry.uris[slot];
+    if (!target) throw new Error('NewTV playlist has no variants');
+    let text = await fetchPlaylist(target, entry.referer, 'variant');
+    let variantUrl = target;
+    if (isMasterPlaylist(text)) {
+      // Nested master: follow its first listed playlist once.
+      const nested = extractUris(text, target);
+      if (!nested.length) throw new Error('NewTV nested playlist is empty');
+      variantUrl = nested[0];
+      text = await fetchPlaylist(variantUrl, entry.referer, 'variant');
+    }
+    const variant = {
+      at: now(),
+      url: variantUrl,
+      referer: entry.referer,
+      text,
+      uris: extractUris(text, variantUrl),
+    };
+    cacheSet(variantCache, key, variant, MAX_PLAYLIST_ENTRIES * 2);
+    return variant;
+  }
+
+  function rewriteVariant(id, ott, slot, variant, token) {
+    const segBase = `/api/v1/sources/netmirror/hls-seg/${encodeURIComponent(id)}?ott=${encodeURIComponent(ott)}&u=${slot}`;
+    const rewritten = rewritePlaylist(variant.text, (i) => withTokenParam(`${segBase}&s=${i}`, token));
     return `${rewritten.trimEnd()}\n`;
+  }
+
+  async function hlsMaster(id, ott = 'nf', token = '') {
+    const entry = await loadPlaylist(id, ott);
+    if (!entry.master) {
+      directVariant(id, ott, entry);
+      return rewriteVariant(id, ott, 0, entry, token);
+    }
+    const base = `/api/v1/sources/netmirror/hls/${encodeURIComponent(id)}?ott=${encodeURIComponent(ott)}`;
+    const rewritten = rewritePlaylist(entry.text, (i) => withTokenParam(`${base}&u=${i}`, token));
+    return `${rewritten.trimEnd()}\n`;
+  }
+
+  async function hlsVariant(id, ott = 'nf', index = 0, token = '') {
+    const entry = await loadPlaylist(id, ott);
+    if (!entry.master) {
+      const variant = directVariant(id, ott, entry);
+      return rewriteVariant(id, ott, 0, variant, token);
+    }
+    const slot = normalizedIndex(index, entry.uris.length);
+    const variant = await variantFor(id, ott, slot, entry);
+    return rewriteVariant(id, ott, slot, variant, token);
   }
 
   async function hlsSegment(id, ott = 'nf', index = 0, segIndex = 0) {
-    const { text, referer, url } = await masterFor(id, ott);
-    const uris = playlistUris(text);
-    const variantUrl = resolveUrl(uris[Number(index) % Math.max(1, uris.length)], url);
-    if (!variantUrl) throw new Error('NewTV playlist has no variants');
-    const res = await fetchImpl(variantUrl, {
-      headers: { ...NEWTV_BASE_HEADERS, Referer: referer || undefined, Accept: '*/*' },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res || !res.ok) throw new Error(`NewTV variant unavailable: HTTP ${res ? res.status : 'no response'}`);
-    const body = await res.text();
-    const segments = playlistUris(body);
-    const target = resolveUrl(segments[Number(segIndex) % Math.max(1, segments.length)], variantUrl);
+    const entry = await loadPlaylist(id, ott);
+    let variant;
+    if (entry.master) {
+      const slot = normalizedIndex(index, entry.uris.length);
+      variant = await variantFor(id, ott, slot, entry);
+    } else {
+      variant = directVariant(id, ott, entry);
+    }
+    if (!variant.uris.length) throw new Error('NewTV playlist has no segments');
+    const target = variant.uris[normalizedIndex(segIndex, variant.uris.length)];
     const seg = await fetchImpl(target, {
-      headers: { ...NEWTV_BASE_HEADERS, Referer: referer || undefined, Accept: '*/*' },
+      headers: { ...NEWTV_BASE_HEADERS, Referer: entry.referer || undefined, Accept: '*/*' },
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!seg || !seg.ok) throw new Error(`NewTV segment unavailable: HTTP ${seg ? seg.status : 'no response'}`);
     const buf = Buffer.from(await seg.arrayBuffer());
-    // Some NewTV CDNs report MPEG-TS segments as image/jpeg; sniff the sync
-    // byte so players demux them correctly.
-    let type = String(seg.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    if (buf.length > 4 && buf[0] === 0x47) type = 'video/mp2t';
-    else if (!type.startsWith('video/') && !type.startsWith('audio/') && !type.startsWith('text/')) type = 'video/mp2t';
-    return { buf, type: type || 'video/mp2t' };
+    if (buf.length > 64 * 1024 * 1024) throw new Error('NewTV segment too large');
+    return { buf, type: detectSegmentType(buf, seg.headers.get('content-type'), target) };
+  }
+
+  function posterFor(id, ott = 'nf') {
+    return posterLookup.get(`${ott}:${id}`) || null;
   }
 
   return {
@@ -534,5 +640,6 @@ export function createSources(options = {}) {
     hlsMaster,
     hlsVariant,
     hlsSegment,
+    posterFor,
   };
 }

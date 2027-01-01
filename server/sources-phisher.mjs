@@ -14,6 +14,8 @@
 // resolve them. Upstream calls happen server-side; the browser only talks to
 // this origin.
 
+import { NETMIRROR_OTTS } from './sources.mjs';
+
 const PHISHER_TIMEOUT_MS = 15000;
 const HOME_TTL_MS = 30 * 60 * 1000;
 const SEARCH_TTL_MS = 10 * 60 * 1000;
@@ -629,26 +631,38 @@ export function createPhisherSources(options = {}) {
 
 // Mega Repository is one plugin that pulls every repository in at once. Here
 // it aggregates the live content backends behind the repositories wired into
-// XstreamOne — NetMirror and the Phisher Repo adapters — into one feed.
+// XstreamOne — NetMirror (every OTT section) and the Phisher Repo adapters —
+// into one feed.
 export function createMegaSources({ netmirror, phisher, now = () => Date.now() } = {}) {
   const TTL_MS = 15 * 60 * 1000;
   const cache = new Map();
+  const otts = Object.keys(NETMIRROR_OTTS);
 
   async function home({ limit = 24 } = {}) {
     const max = clampInt(limit, 1, 48, 24);
     const key = `home:${max}`;
     const cached = cache.get(key);
     if (cached && now() - cached.at < TTL_MS) return cached.value;
-    const [nm, ph] = await Promise.allSettled([
-      netmirror.home({ ott: 'nf', limit: max }),
-      phisher.home({ provider: 'all', limit: max }),
+    const [nmSettled, ph] = await Promise.all([
+      Promise.allSettled(otts.map((ott) => netmirror.home({ ott, limit: max }))),
+      Promise.resolve()
+        .then(() => phisher.home({ provider: 'all', limit: max }))
+        .catch(() => null),
     ]);
     const sections = [];
-    if (nm.status === 'fulfilled' && nm.value.items.length) {
-      sections.push({ key: 'netmirror', label: 'NetMirror — Netflix, Prime & Disney+', items: nm.value.items });
-    }
-    if (ph.status === 'fulfilled' && ph.value.sections) {
-      for (const s of ph.value.sections) {
+    nmSettled.forEach((res, i) => {
+      if (res.status !== 'fulfilled' || !res.value || !Array.isArray(res.value.items)) return;
+      const items = res.value.items.filter((it) => it && it.id).slice(0, max);
+      if (!items.length) return;
+      const ott = otts[i];
+      sections.push({
+        key: `netmirror-${ott}`,
+        label: `NetMirror · ${NETMIRROR_OTTS[ott]}`,
+        items,
+      });
+    });
+    if (ph && ph.sections) {
+      for (const s of ph.sections) {
         sections.push({ key: `phisher-${s.key}`, label: `Phisher · ${s.label}`, items: s.items });
       }
     }
@@ -683,13 +697,19 @@ export function createMegaSources({ netmirror, phisher, now = () => Date.now() }
     const query = String(q || '').trim();
     if (!query) throw new Error('Missing search query');
     const max = clampInt(limit, 1, 48, 24);
-    const [nm, ph] = await Promise.allSettled([
-      netmirror.search({ q: query, ott: 'nf', limit: max }),
-      phisher.search({ q: query, provider: 'all', limit: max }),
+    const [nmSettled, ph] = await Promise.all([
+      Promise.allSettled(otts.map((ott) => netmirror.search({ q: query, ott, limit: max }))),
+      Promise.resolve()
+        .then(() => phisher.search({ q: query, provider: 'all', limit: max }))
+        .catch(() => null),
     ]);
     const batches = [];
-    if (nm.status === 'fulfilled') batches.push(nm.value.items);
-    if (ph.status === 'fulfilled') batches.push(ph.value.items);
+    nmSettled.forEach((res) => {
+      if (res.status === 'fulfilled' && res.value && Array.isArray(res.value.items)) {
+        batches.push(res.value.items);
+      }
+    });
+    if (ph && Array.isArray(ph.items)) batches.push(ph.items);
     const items = [];
     const seen = new Set();
     for (let i = 0; items.length < max; i++) {

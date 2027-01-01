@@ -320,7 +320,7 @@ function railSectionHtml({ id, kicker, title, subtitle, href = null, linkLabel =
    ========================================================================== */
 
 async function renderHome(seq) {
-  setTitle('XstreamOne — Open cinema, beautifully streamed');
+  setTitle('XstreamOne — One theatre for every source');
   app.innerHTML = `<div class="home-skeleton">
     <div class="sk sk-hero"></div>
     <div class="sk-line-row"><div class="sk sk-line" style="width:180px;height:22px"></div></div>
@@ -329,16 +329,14 @@ async function renderHome(seq) {
     <div class="sk-cards">${'<div class="sk sk-card"></div>'.repeat(5)}</div>
   </div>`;
 
-  let data;
-  let netmirrorHome = null;
-  let phisherHome = null;
-  let megaHome = null;
+  let popular;
+  let newest;
+  let meta;
   try {
-    [data, netmirrorHome, phisherHome, megaHome] = await Promise.all([
-      apiGet('/home'),
-      apiGet('/sources/netmirror/home?limit=12').catch(() => null),
-      apiGet('/sources/phisher/home?limit=12').catch(() => null),
-      apiGet('/sources/mega/home?limit=12').catch(() => null),
+    [popular, newest, meta] = await Promise.all([
+      apiGet('/catalog?sort=popular&limit=24'),
+      apiGet('/catalog?sort=newest&limit=18'),
+      apiGet('/catalog/meta'),
     ]);
   } catch {
     if (seq !== routeSeq) return;
@@ -347,11 +345,13 @@ async function renderHome(seq) {
   }
   if (seq !== routeSeq) return;
 
-  const featured = data.featured || [];
-  const collections = (data.collections || []).filter((c) => Array.isArray(c.items) && c.items.length >= 3);
-  const genres = data.genres || [];
-  cacheMovies(featured);
-  for (const c of collections) cacheMovies(c.items);
+  const popularItems = (popular.items || []).filter((m) => m && m.id);
+  const newestItems = (newest.items || []).filter((m) => m && m.id);
+  cacheMovies(popularItems);
+  cacheMovies(newestItems);
+
+  const featured = popularItems.slice(0, 6);
+  const genres = Array.isArray(meta.genres) ? meta.genres : [];
 
   const progressList = Object.values(getProgressMap())
     .filter((p) => p && p.summary && p.summary.id && p.currentTime > 5 && (!p.duration || p.currentTime < p.duration - 15))
@@ -378,116 +378,55 @@ async function renderHome(seq) {
     ? `<section class="home-section genre-strip" aria-label="Browse by genre">
         <div class="chips-scroll">
           <span class="genre-strip-label">Browse by genre</span>
-          ${genres.map((g) => `<a class="chip" href="/movies?genre=${encodeURIComponent(g.name)}" data-link>${esc(g.name)} <span>${g.count}</span></a>`).join('')}
+          ${genres.slice(0, 18).map((g) => `<a class="chip" href="/movies?genre=${encodeURIComponent(g.name)}" data-link>${esc(g.name)} <span>${g.count}</span></a>`).join('')}
         </div>
       </section>`
     : '';
 
-  const repoCards = data.repos || [];
-  const repoStrip = repoCards.length
-    ? `<section class="home-section repo-strip-section" aria-labelledby="rail-repos-title">
-        <div class="section-head">
-          <div class="section-head-left">
-            <div class="section-kicker">Where the streams come from</div>
-            <h2 class="section-title" id="rail-repos-title">Source Repositories</h2>
-            <p class="section-sub">Cloudstream repositories feeding extra movies, series and anime sources</p>
-          </div>
-          <div class="section-tools">
-            <a class="section-link" href="/sources" data-link>Explore All ${icon('chevron-right')}</a>
-          </div>
-        </div>
-        <div class="repo-grid">
-          ${repoCards.map((r) => repoCardHtml(r)).join('')}
-        </div>
-      </section>`
-    : '';
+  const sourceCount = Array.isArray(meta.sources) ? meta.sources.length : 0;
 
-  const netmirrorItems = (netmirrorHome && netmirrorHome.items) || [];
-  const netmirrorRail = netmirrorItems.length
+  const allRail = popularItems.length
     ? railSectionHtml({
-        id: 'rail-netmirror',
-        kicker: 'Fetched live from the NetMirror repository',
-        title: 'NetMirror — Netflix, Prime & Disney+',
-        subtitle: 'Real movies and shows streaming through XstreamOne right now',
-        href: '/movies?src=netmirror',
-        linkLabel: 'Browse NetMirror',
-        items: netmirrorItems,
+        id: 'rail-all',
+        kicker: 'Every source, one feed',
+        title: 'All Titles',
+        subtitle: `Films, series and anime mixed from ${sourceCount || 'every'} source${sourceCount === 1 ? '' : 's'} — archive, NetMirror, AniPm and YTS`,
+        href: '/movies',
+        linkLabel: 'Browse all',
+        items: popularItems,
       })
     : '';
 
-  const phisherRails = ((phisherHome && phisherHome.sections) || [])
-    .filter((s) => Array.isArray(s.items) && s.items.length)
-    .map((s) => {
-      const title = s.key === 'anipm' ? 'AniPm — Anime' : s.key === 'yts' ? 'YTS — Movies' : s.label;
-      const subtitle = s.key === 'anipm'
-        ? 'Anime series and films from ani.pm, episode by episode'
-        : s.key === 'yts'
-          ? 'Movies from YTS with torrent and magnet links'
-          : 'Fetched live from the Phisher Repo';
-      return railSectionHtml({
-        id: `rail-phisher-${s.key}`,
-        kicker: 'Fetched live from the Phisher Repo',
-        title,
-        subtitle,
-        href: '/movies?src=phisher',
-        linkLabel: 'Browse Phisher Repo',
-        items: s.items,
-      });
-    })
-    .join('');
-
-  const megaRail = megaHome && Array.isArray(megaHome.items) && megaHome.items.length
+  const newestRail = newestItems.length
     ? railSectionHtml({
-        id: 'rail-mega',
-        kicker: 'Fetched live from the Mega Repository',
-        title: 'Mega Repository — Everything, One Feed',
-        subtitle: 'NetMirror, AniPm and YTS pulled together through the Mega aggregate',
-        href: '/movies?src=mega',
-        linkLabel: 'Browse Mega Repository',
-        items: megaHome.items,
+        id: 'rail-newest',
+        kicker: 'Fresh in the catalogue',
+        title: 'Newest Releases',
+        subtitle: 'The latest additions from across every connected source',
+        href: '/movies?sort=newest',
+        linkLabel: 'See newest',
+        items: newestItems,
       })
     : '';
 
-  const bySlug = Object.fromEntries(collections.map((c) => [c.slug, c]));
-  const preferred = ['trending', 'newly-added', 'top-rated', 'film-noir', 'sci-fi', 'horror', 'animation', 'westerns', 'silent-era', 'quick-gems'];
-  const ordered = [
-    ...preferred.map((slug) => bySlug[slug]).filter(Boolean),
-    ...collections.filter((c) => !preferred.includes(c.slug)),
-  ];
+  const emptyState = !popularItems.length && !newestItems.length
+    ? `<div class="home-body"><div class="empty-state">
+        <div class="empty-icon">${icon('film')}</div>
+        <h3>Nothing in the catalogue yet</h3>
+        <p>The upstream sources did not return any titles. Try again in a moment.</p>
+        <div class="notfound-actions"><button type="button" class="btn btn-play" data-retry-route>${icon('replay')} Try again</button></div>
+      </div></div>`
+    : '';
 
-  const rows = [];
-  for (const c of ordered) {
-    if (c.slug === 'trending' && c.items.length >= 4) {
-      rows.push(railSectionHtml({
-        id: 'rail-top10',
-        kicker: 'Everyone is watching',
-        title: 'Top 10 Today',
-        subtitle: 'The most-watched films on XstreamOne right now',
-        items: c.items.slice(0, 10),
-        ranked: true,
-      }));
-    }
-    rows.push(railSectionHtml({
-      id: `rail-${c.slug}`,
-      kicker: c.subtitle || 'Curated collection',
-      title: c.title,
-      subtitle: c.subtitle,
-      href: c.href,
-      linkLabel: 'Explore All',
-      items: c.items,
-    }));
-  }
-
-  app.innerHTML = `${featured.length ? heroSectionHtml() : ''}
-    <div class="home-body">
-      ${continueRail}
-      ${genreStrip}
-      ${netmirrorRail}
-      ${phisherRails}
-      ${megaRail}
-      ${repoStrip}
-      ${rows.join('')}
-    </div>`;
+  app.innerHTML = featured.length
+    ? `${heroSectionHtml()}
+      <div class="home-body">
+        ${continueRail}
+        ${genreStrip}
+        ${allRail}
+        ${newestRail}
+      </div>`
+    : emptyState;
 
   updateWatchlistBadge();
   if (featured.length) initHero(featured);
@@ -533,17 +472,18 @@ function initHero(featured) {
     const resume = p && p.currentTime > 5 && (!p.duration || p.currentTime < p.duration - 20) ? p.currentTime : 0;
     const lic = m.license && (typeof m.license === 'string' ? m.license : m.license.name);
     slide.innerHTML = `
-      <div class="hero-eyebrow"><span class="hero-k" aria-hidden="true">K</span><span>Featured Film</span></div>
+      <div class="hero-eyebrow"><span class="hero-k" aria-hidden="true">K</span><span>Featured</span></div>
       <h1 class="hero-title">${esc(m.title)}</h1>
       <div class="hero-meta">
         ${m.rating ? `<span class="rating-badge">${icon('star')} ${Number(m.rating).toFixed(1)}</span>` : ''}
         ${m.year ? `<span>${m.year}</span>` : ''}
-        <span>${fmtRuntime(m.runtime)}</span>
+        ${m.runtime ? `<span>${fmtRuntime(m.runtime)}</span>` : ''}
         <span class="quality-pill">HD</span>
+        ${m.sourceLabel ? `<span class="pill">${esc(m.sourceLabel)}</span>` : ''}
         ${lic ? `<span class="pill">${esc(lic)}</span>` : ''}
         ${(m.genres || []).slice(0, 3).map((g) => `<span class="dot"></span><span>${esc(g)}</span>`).join('')}
       </div>
-      <p class="hero-synopsis">${esc(m.synopsis || 'A landmark film from the open archive, free to stream.')}</p>
+      <p class="hero-synopsis">${esc(m.synopsis || 'A title from across the XstreamOne catalogue, ready to stream.')}</p>
       <div class="hero-actions">
         <a class="btn btn-play btn-lg" href="/watch/${eid}" data-link>${icon('play')} ${resume ? `Resume · ${fmtClock(resume)}` : 'Play'}</a>
         <a class="btn btn-info btn-lg" href="/movie/${eid}" data-link>${icon('info')} More Info</a>
@@ -564,7 +504,7 @@ function initHero(featured) {
           <span class="hero-card-stamp">Featured</span>
           <span class="hero-card-play" aria-hidden="true">${icon('play')}</span>
         </div>
-        <div class="hero-card-caption"><span>Now streaming</span><strong>${m.year ? `${esc(String(m.year))} · ` : ''}${esc((m.genres || [])[0] || m.sources?.[0]?.label || 'HD')}</strong></div>`;
+        <div class="hero-card-caption"><span>${esc(m.sourceLabel || 'Now streaming')}</span><strong>${m.year ? `${esc(String(m.year))} · ` : ''}${esc((m.genres || [])[0] || m.kind || 'HD')}</strong></div>`;
     }
     schedule();
   }
@@ -599,31 +539,23 @@ function initHero(featured) {
    Browse
    ========================================================================== */
 
-let genresPromise = null;
-let yearsPromise = null;
+let catalogMetaPromise = null;
 
-function getGenres() {
-  if (!genresPromise) {
-    genresPromise = apiGet('/genres')
-      .then((d) => (Array.isArray(d.genres) ? d.genres : []))
+function getCatalogMeta() {
+  if (!catalogMetaPromise) {
+    catalogMetaPromise = apiGet('/catalog/meta')
+      .then((d) => ({
+        genres: Array.isArray(d.genres) ? d.genres : [],
+        years: Array.isArray(d.years) ? d.years : [],
+        sources: Array.isArray(d.sources) ? d.sources : [],
+        total: Number(d.total) || 0,
+      }))
       .catch((err) => {
-        genresPromise = null;
+        catalogMetaPromise = null;
         throw err;
       });
   }
-  return genresPromise;
-}
-
-function getYears() {
-  if (!yearsPromise) {
-    yearsPromise = apiGet('/years')
-      .then((d) => (Array.isArray(d.years) ? d.years : []))
-      .catch((err) => {
-        yearsPromise = null;
-        throw err;
-      });
-  }
-  return yearsPromise;
+  return catalogMetaPromise;
 }
 
 function browseSkeleton() {
@@ -645,11 +577,14 @@ function runtimeLabel(value) {
 }
 
 async function renderBrowse(seq) {
-  setTitle('Browse movies — XstreamOne');
+  setTitle('Browse everything — XstreamOne');
   app.innerHTML = browseSkeleton();
 
-  const [genres, years] = await Promise.all([getGenres().catch(() => []), getYears().catch(() => [])]);
+  const meta = await getCatalogMeta().catch(() => ({ genres: [], years: [], sources: [], total: 0 }));
   if (seq !== routeSeq) return;
+
+  const genres = meta.genres;
+  const years = meta.years.map((y) => y && typeof y === 'object' ? y.year : y).filter((y) => Number.isFinite(Number(y)));
 
   let loadedPage = 0;
   let loadSeq = 0;
@@ -657,10 +592,9 @@ async function renderBrowse(seq) {
 
   const initial = new URLSearchParams(location.search);
   const initialQ = initial.get('q') || '';
-  const initialSrc = initial.get('src') || 'archive';
   if (document.activeElement !== headerSearchInput) setHeaderSearchValue(initialQ);
 
-  const decades = [...new Set(years.map((y) => Math.floor(y.year / 10) * 10))].sort((a, b) => a - b);
+  const decades = [...new Set(years.map((y) => Math.floor(y / 10) * 10))].sort((a, b) => a - b);
   const genreNames = new Set(genres.map((g) => g.name));
   const initialGenre = initial.get('genre') || '';
   const initialDecade = (initial.get('decade') || '').replace(/s$/i, '');
@@ -677,21 +611,12 @@ async function renderBrowse(seq) {
     ['runtime', 'Shortest first'],
   ];
 
-  const srcChips = [
-    ['archive', 'XstreamOne archive'],
-    ['netmirror', 'NetMirror'],
-    ['phisher', 'Phisher Repo'],
-    ['mega', 'Mega Repository'],
-  ];
-  app.innerHTML = `<div class="page${initialSrc === 'archive' ? '' : ' live-mode'}">
+  app.innerHTML = `<div class="page">
     <div class="container">
       <div class="page-head">
         <div class="eyebrow">Browse</div>
-        <h1 class="page-title" id="browse-title">Browse all films</h1>
-        <p class="page-sub" id="browse-sub">Public-domain and Creative Commons cinema, sorted however you like.</p>
-      </div>
-      <div class="src-toggle" role="group" aria-label="Content source">
-        ${srcChips.map(([key, label]) => `<button type="button" class="chip${initialSrc === key ? ' active' : ''}" data-src-chip="${key}" aria-pressed="${initialSrc === key}">${label}</button>`).join('')}
+        <h1 class="page-title" id="browse-title">Browse everything</h1>
+        <p class="page-sub" id="browse-sub">Films, series and anime from every connected source in one catalogue.</p>
       </div>
       <div class="genre-chips" id="genre-chips" role="group" aria-label="Filter by genre">
         <button type="button" class="chip${initialGenre ? '' : ' active'}" data-genre-chip="" aria-pressed="${initialGenre ? 'false' : 'true'}">All genres</button>
@@ -769,46 +694,25 @@ async function renderBrowse(seq) {
     ratingBtn.setAttribute('aria-pressed', String(r));
   }
 
-  function syncSourceMode(src) {
-    pageEl.classList.toggle('live-mode', src !== 'archive');
-    pageEl.querySelectorAll('[data-src-chip]').forEach((chip) => {
-      const on = chip.dataset.srcChip === src;
-      chip.classList.toggle('active', on);
-      chip.setAttribute('aria-pressed', String(on));
-    });
-  }
-
   function headingFor(cur) {
     const q = cur.get('q') || '';
     const g = cur.get('genre') || '';
     const d = (cur.get('decade') || '').replace(/s$/i, '');
-    const src = cur.get('src') || 'archive';
-    let title = 'Browse all films';
-    let sub = 'Every public-domain and Creative Commons film in the catalogue, ready to stream.';
-    if (src === 'netmirror') {
-      title = q ? `NetMirror results for “${q}”` : 'NetMirror — Netflix, Prime Video & Disney+';
-      sub = q
-        ? 'Searching the NetMirror repository live, every time.'
-        : 'Real movies and shows fetched live from the NetMirror Cloudstream repository.';
-    } else if (src === 'phisher') {
-      title = q ? `Phisher Repo results for “${q}”` : 'Phisher Repo — AniPm & YTS';
-      sub = q
-        ? 'Searching the wired Phisher Repo providers live — AniPm anime and YTS movies.'
-        : 'Real anime and movies fetched live from the Phisher Repo providers wired into XstreamOne.';
-    } else if (src === 'mega') {
-      title = q ? `Mega Repository results for “${q}”` : 'Mega Repository — every wired source';
-      sub = q
-        ? 'Searching NetMirror, AniPm and YTS together.'
-        : 'One live feed pulling NetMirror, AniPm and YTS together.';
-    } else if (q) {
+    const y = cur.get('year') || '';
+    let title = 'Browse everything';
+    let sub = 'Films, series and anime from the archive, NetMirror, AniPm and YTS — one catalogue, one search.';
+    if (q) {
       title = `Results for “${q}”`;
-      sub = 'Searching titles, directors, genres and synopses.';
+      sub = 'Searching the archive, NetMirror, AniPm and YTS together.';
     } else if (g) {
-      title = `${g} films`;
-      sub = `Every ${g} title in the catalogue, ready to stream.`;
+      title = `${g} titles`;
+      sub = `Every ${g} title across every connected source, ready to stream.`;
+    } else if (y) {
+      title = `Titles from ${y}`;
+      sub = `Everything released in ${y} across every connected source.`;
     } else if (d) {
-      title = `Films of the ${d}s`;
-      sub = `Cinema released between ${d} and ${Number(d) + 9}.`;
+      title = `Titles of the ${d}s`;
+      sub = `Cinema and series released between ${d} and ${Number(d) + 9}.`;
     }
     titleEl.textContent = title;
     subEl.textContent = sub;
@@ -828,88 +732,15 @@ async function renderBrowse(seq) {
     if (cur.get('maxRuntime')) add('maxRuntime', runtimeLabel(cur.get('maxRuntime')));
     pillsEl.innerHTML = pills.join('');
     if (total != null) {
-      const src = cur.get('src') || 'archive';
-      const liveLabel = { netmirror: 'NetMirror', phisher: 'Phisher Repo', mega: 'the Mega Repository' }[src];
-      const where = liveLabel ? ` from ${liveLabel}` : ' in the archive';
-      const noun = liveLabel ? 'title' : 'film';
-      summaryEl.innerHTML = `<strong>${Number(total).toLocaleString('en-US')}</strong> ${cur.get('q') ? 'match' : noun}${total === 1 ? '' : 's'}${pills.length ? '' : where}`;
+      summaryEl.innerHTML = `<strong>${Number(total).toLocaleString('en-US')}</strong> ${cur.get('q') ? (total === 1 ? 'match' : 'matches') : (total === 1 ? 'title' : 'titles')}${pills.length ? '' : ' across every source'}`;
     } else {
-      summaryEl.textContent = 'Loading films…';
+      summaryEl.textContent = 'Loading titles…';
     }
   }
 
   async function loadResults({ reset = false, page = 1 } = {}) {
     const my = ++loadSeq;
     const cur = params();
-    const src = cur.get('src') || 'archive';
-    syncSourceMode(src);
-
-    const liveMeta = {
-      netmirror: {
-        label: 'NetMirror',
-        emptyTitle: 'Nothing on NetMirror for that',
-        emptyText: 'Try another title — NetMirror covers Netflix, Prime Video and Disney+ Hotstar mirrors.',
-        failText: 'NetMirror could not be reached right now — the upstream feed may be busy. Try again in a moment.',
-        endpoint: (q) => (q ? `/sources/netmirror/search?q=${encodeURIComponent(q)}&limit=24` : '/sources/netmirror/home?limit=24'),
-      },
-      phisher: {
-        label: 'the Phisher Repo',
-        emptyTitle: 'Nothing on the Phisher Repo for that',
-        emptyText: 'Try another title — the wired Phisher providers cover AniPm anime and YTS movies.',
-        failText: 'The Phisher Repo providers could not be reached right now — try again in a moment.',
-        endpoint: (q) => (q ? `/sources/phisher/search?q=${encodeURIComponent(q)}&limit=24` : '/sources/phisher/home?limit=24'),
-      },
-      mega: {
-        label: 'the Mega Repository',
-        emptyTitle: 'Nothing on the Mega Repository for that',
-        emptyText: 'Try another title — the Mega Repository aggregates NetMirror, AniPm and YTS.',
-        failText: 'The Mega Repository could not be reached right now — try again in a moment.',
-        endpoint: (q) => (q ? `/sources/mega/search?q=${encodeURIComponent(q)}&limit=24` : '/sources/mega/home?limit=24'),
-      },
-    }[src];
-
-    if (liveMeta) {
-      const q = cur.get('q') || '';
-      if (reset) {
-        resultsEl.innerHTML = `<div class="grid">${'<div class="sk sk-card"></div>'.repeat(12)}</div>`;
-        moreEl.innerHTML = '';
-        renderChrome(cur, null);
-      }
-      let live;
-      try {
-        live = await apiGet(liveMeta.endpoint(q));
-      } catch {
-        if (seq !== routeSeq || my !== loadSeq) return;
-        resultsEl.innerHTML = errorView(liveMeta.failText);
-        renderChrome(cur, null);
-        return;
-      }
-      if (seq !== routeSeq || my !== loadSeq) return;
-      const after = params();
-      if ((after.get('q') || '') !== q || (after.get('src') || 'archive') !== src) return;
-      const items = live.items || [];
-      cacheMovies(items);
-      if (!items.length) {
-        resultsEl.innerHTML = `<div class="empty-state">
-          <div class="empty-icon">${icon('search')}</div>
-          <h3>${esc(liveMeta.emptyTitle)}</h3>
-          <p>${esc(liveMeta.emptyText)}</p>
-          <div class="notfound-actions">
-            <button type="button" class="btn btn-play" data-clear>${icon('x')} Clear search</button>
-          </div>
-        </div>`;
-        moreEl.innerHTML = '';
-      } else {
-        if (reset || !resultsEl.querySelector('.grid')) {
-          resultsEl.innerHTML = '<div class="grid"></div>';
-        }
-        const grid = resultsEl.querySelector('.grid');
-        if (grid) grid.insertAdjacentHTML('beforeend', items.map((m) => cardHtml(m)).join(''));
-        moreEl.innerHTML = `<small>${items.length} title${items.length === 1 ? '' : 's'} fetched live from ${esc(liveMeta.label)}${q ? ` for “${esc(q)}”` : ''}</small>`;
-      }
-      renderChrome(cur, items.length);
-      return;
-    }
 
     const req = new URLSearchParams();
     for (const key of ['q', 'genre', 'decade', 'year', 'minRating', 'maxRuntime', 'sort']) {
@@ -935,7 +766,7 @@ async function renderBrowse(seq) {
 
     let data;
     try {
-      data = await apiGet(`/movies?${req.toString()}`);
+      data = await apiGet(`/catalog?${req.toString()}`);
     } catch {
       if (seq !== routeSeq || my !== loadSeq) return;
       resultsEl.innerHTML = errorView('We couldn’t load the catalogue results. The server may be busy — try again.');
@@ -955,8 +786,8 @@ async function renderBrowse(seq) {
     if (!data.total) {
       resultsEl.innerHTML = `<div class="empty-state">
         <div class="empty-icon">${icon('search')}</div>
-        <h3>No results found</h3>
-        <p>Try a different title, genre or decade — or clear your filters to browse the whole catalogue.</p>
+        <h3>No titles found</h3>
+        <p>Try a different title, genre or decade — or clear your filters to browse everything.</p>
         <div class="notfound-actions">
           <button type="button" class="btn btn-play" data-clear>${icon('x')} Clear filters</button>
           <a class="btn btn-ghost" href="/movies" data-link>Browse everything</a>
@@ -974,8 +805,8 @@ async function renderBrowse(seq) {
       if (grid) grid.insertAdjacentHTML('beforeend', (data.items || []).map((m) => cardHtml(m)).join(''));
       const shown = Math.min(data.total, (loadedPage - 1) * data.limit + (data.items || []).length);
       moreEl.innerHTML = data.hasMore
-        ? `<button type="button" class="btn btn-ghost" id="load-more">Load more films</button><small>Showing ${shown} of ${Number(data.total).toLocaleString('en-US')}</small>`
-        : `<small>That’s all ${data.total} film${data.total === 1 ? '' : 's'} · you’re all caught up</small>`;
+        ? `<button type="button" class="btn btn-ghost" id="load-more">Load more titles</button><small>Showing ${shown} of ${Number(data.total).toLocaleString('en-US')}</small>`
+        : `<small>That’s all ${Number(data.total).toLocaleString('en-US')} title${data.total === 1 ? '' : 's'} · you’re all caught up</small>`;
     }
     renderChrome(cur, data.total);
   }
@@ -995,8 +826,7 @@ async function renderBrowse(seq) {
   }
 
   function clearAll() {
-    const src = params().get('src') || '';
-    history.replaceState(history.state, '', `/movies${src ? `?src=${src}` : ''}`);
+    history.replaceState(history.state, '', '/movies');
     syncControls();
     syncHeaderFromUrl();
     headingFor(params());
@@ -1004,23 +834,6 @@ async function renderBrowse(seq) {
   }
 
   pageEl.addEventListener('click', (e) => {
-    const srcChip = e.target.closest('[data-src-chip]');
-    if (srcChip) {
-      const v = srcChip.dataset.srcChip;
-      if ((params().get('src') || 'archive') !== v) {
-        const next = new URLSearchParams();
-        const q = params().get('q');
-        if (q) next.set('q', q);
-        if (v !== 'archive') next.set('src', v);
-        const qs = next.toString();
-        history.replaceState(history.state, '', `/movies${qs ? `?${qs}` : ''}`);
-        syncHeaderFromUrl();
-        syncControls();
-        headingFor(params());
-        loadResults({ reset: true });
-      }
-      return;
-    }
     const chip = e.target.closest('[data-genre-chip]');
     if (chip) {
       if ((params().get('genre') || '') !== chip.dataset.genreChip) {
@@ -1514,14 +1327,10 @@ async function renderSources(seq) {
 
   let reposData;
   let providersData;
-  let netmirrorLive = null;
-  let phisherLive = null;
   try {
-    [reposData, providersData, netmirrorLive, phisherLive] = await Promise.all([
+    [reposData, providersData] = await Promise.all([
       apiGet('/repos'),
       apiGet('/repos/providers?limit=200'),
-      apiGet('/sources/netmirror/home?limit=6').catch(() => null),
-      apiGet('/sources/phisher/home?limit=6').catch(() => null),
     ]);
   } catch {
     if (seq !== routeSeq) return;
@@ -1545,52 +1354,16 @@ async function renderSources(seq) {
     status: initial.get('status') || '',
   };
 
-  const liveItems = (netmirrorLive && netmirrorLive.items) || [];
-  const liveStrip = liveItems.length
-    ? `<section class="home-section" aria-labelledby="sources-live-title">
-        <div class="section-head">
-          <div class="section-head-left">
-            <div class="section-kicker">Real content, fetched live</div>
-            <h2 class="section-title" id="sources-live-title">From NetMirror right now</h2>
-            <p class="section-sub">Movies and shows pulled straight from the NetMirror repository</p>
-          </div>
-          <div class="section-tools">
-            <a class="section-link" href="/movies?src=netmirror" data-link>Browse NetMirror ${icon('chevron-right')}</a>
-          </div>
-        </div>
-        <div class="grid" style="margin-top:14px">${liveItems.map((m) => cardHtml(m)).join('')}</div>
-      </section>`
-    : '';
-
-  const phisherItems = (phisherLive && phisherLive.items) || [];
-  const phisherStrip = phisherItems.length
-    ? `<section class="home-section" aria-labelledby="sources-phisher-live-title">
-        <div class="section-head">
-          <div class="section-head-left">
-            <div class="section-kicker">Real content, fetched live</div>
-            <h2 class="section-title" id="sources-phisher-live-title">From the Phisher Repo right now</h2>
-            <p class="section-sub">Anime from AniPm and movies from YTS, pulled live through XstreamOne</p>
-          </div>
-          <div class="section-tools">
-            <a class="section-link" href="/movies?src=phisher" data-link>Browse Phisher Repo ${icon('chevron-right')}</a>
-          </div>
-        </div>
-        <div class="grid" style="margin-top:14px">${phisherItems.map((m) => cardHtml(m)).join('')}</div>
-      </section>`
-    : '';
-
   app.innerHTML = `<div class="page">
     <div class="container">
       <div class="page-head">
         <div class="eyebrow">Sources</div>
         <h1 class="page-title">Source repositories</h1>
-        <p class="page-sub">Every Cloudstream repository wired into XstreamOne — ${providersData.total || providers.length} providers across ${repos.length} repos, fetched and normalised server-side.</p>
+        <p class="page-sub">Every Cloudstream repository connected to XstreamOne — ${providersData.total || providers.length} providers across ${repos.length} repos. Their catalogue content is merged into one feed on Home and Browse.</p>
       </div>
       <div class="repo-grid repo-grid-top">
         ${repos.map((r) => repoCardHtml(r)).join('')}
       </div>
-      ${liveStrip}
-      ${phisherStrip}
       ${sourcesFilterBar()}
       <div class="result-bar">
         <div id="sources-summary" aria-live="polite"></div>
@@ -1838,7 +1611,7 @@ async function surpriseMe() {
   randomBusy = true;
   if (randomBtn) randomBtn.disabled = true;
   try {
-    const movie = await apiGet('/random');
+    const movie = await apiGet('/catalog/random');
     navigate(`/watch/${encodeURIComponent(movie.id)}`);
   } catch {
     toast('Couldn’t pick a random film — try again', 'error', 'info');

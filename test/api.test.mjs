@@ -1408,10 +1408,22 @@ const NM_TS = Buffer.from([0x47, 0x40, 0x11, 0x11, 0x00, 0x42, 0xf0, 0x25, 0x00,
 
 const NM_MASTER_PLAYLIST = [
   '#EXTM3U',
+  '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",URI="subs/en.m3u8"',
   '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080',
-  'https://mock-cdn.example/hls/1080.m3u8',
+  '1080.m3u8',
   '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=1280x720',
   'https://mock-cdn.example/hls/720.m3u8',
+  '',
+].join('\n');
+
+// fMP4 variant: URI attribute on EXT-X-MAP comes before plain segment lines.
+const NM_FMP4_VARIANT = [
+  '#EXTM3U',
+  '#EXT-X-TARGETDURATION:10',
+  '#EXT-X-MAP:URI="init.mp4"',
+  '#EXTINF:10.0,',
+  'seg1.m4s',
+  '#EXT-X-ENDLIST',
   '',
 ].join('\n');
 
@@ -1425,6 +1437,20 @@ const NM_VARIANT_PLAYLIST = [
   '#EXT-X-ENDLIST',
   '',
 ].join('\n');
+
+const NM_SUBTITLE_PLAYLIST = [
+  '#EXTM3U',
+  '#EXT-X-TARGETDURATION:10',
+  '#EXTINF:10.0,',
+  'en.vtt',
+  '#EXT-X-ENDLIST',
+  '',
+].join('\n');
+
+const NM_FMP4_INIT = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42'), Buffer.alloc(20, 1)]);
+const NM_FMP4_SEG = Buffer.concat([Buffer.from([0, 0, 0, 0x10]), Buffer.from('moof'), Buffer.alloc(32, 2)]);
+const NM_VTT = Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:00:10.000\nHello\n', 'utf8');
+let nmVariantFetches = 0;
 
 function nmPost(id) {
   if (id === '70000001') {
@@ -1495,11 +1521,29 @@ function sourcesMockFetch(input) {
       reposJson({ video_link: `https://mock-cdn.example/hls/${id}.m3u8`, referer: 'https://mock-referer.example', title: `Mock Title ${id}` }),
     );
   }
-  if (/^https:\/\/mock-cdn\.example\/hls\/(1080|720)\.m3u8$/.test(url)) {
+  if (url === 'https://mock-cdn.example/hls/subs/en.m3u8') {
+    nmVariantFetches++;
+    return Promise.resolve(new Response(NM_SUBTITLE_PLAYLIST, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+  }
+  if (url === 'https://mock-cdn.example/hls/1080.m3u8') {
+    nmVariantFetches++;
+    return Promise.resolve(new Response(NM_FMP4_VARIANT, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+  }
+  if (url === 'https://mock-cdn.example/hls/720.m3u8') {
+    nmVariantFetches++;
     return Promise.resolve(new Response(NM_VARIANT_PLAYLIST, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
   }
   if (url === 'https://mock-cdn.example/hls/70000001.m3u8' || /^https:\/\/mock-cdn\.example\/hls\/\d+\.m3u8$/.test(url)) {
     return Promise.resolve(new Response(NM_MASTER_PLAYLIST, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+  }
+  if (url === 'https://mock-cdn.example/hls/init.mp4') {
+    return Promise.resolve(new Response(NM_FMP4_INIT, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } }));
+  }
+  if (url === 'https://mock-cdn.example/hls/seg1.m4s') {
+    return Promise.resolve(new Response(NM_FMP4_SEG, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } }));
+  }
+  if (url === 'https://mock-cdn.example/hls/subs/en.vtt') {
+    return Promise.resolve(new Response(NM_VTT, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } }));
   }
   if (/^https:\/\/mock-cdn\.example\/hls\/seg\d+\.ts$/.test(url)) {
     return Promise.resolve(new Response(NM_TS, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }));
@@ -1514,6 +1558,7 @@ describe('netmirror content API', () => {
   let nmServer;
   let nmBase;
   let nmCookie;
+  let nmToken;
 
   function nmGet(path, init = {}, cookie = nmCookie) {
     return apiFetch(path, init, nmBase, cookie);
@@ -1532,6 +1577,7 @@ describe('netmirror content API', () => {
     nmBase = `http://127.0.0.1:${nmServer.address().port}`;
     const shell = await openPage(nmBase);
     nmCookie = shell.cookie;
+    nmToken = shell.token;
   });
 
   after(async () => {
@@ -1573,8 +1619,8 @@ describe('netmirror content API', () => {
     assert.equal(body.kind, 'series');
     assert.ok(body.episodes.length >= 1);
     assert.equal(body.sources.length, 1);
-    assert.equal(body.sources[0].label, 'HLS');
-    assert.ok(body.sources[0].streamUrl.startsWith('/api/v1/sources/netmirror/stream/'));
+    assert.equal(body.sources[0].label, 'S1 E1 · Pilot');
+    assert.equal(body.sources[0].streamUrl, '/api/v1/sources/netmirror/stream/70000002e1?ott=nf');
   });
 
   test('the stream route redirects to the same-origin HLS playlist', async () => {
@@ -1583,22 +1629,100 @@ describe('netmirror content API', () => {
     assert.equal(res.headers.get('location'), '/api/v1/sources/netmirror/hls/70000001?ott=nf');
   });
 
-  test('the HLS playlist rewrites every URI to same-origin routes', async () => {
+  test('the stream route and playlist propagate the page token for media elements', async () => {
+    const tokenQuery = encodeURIComponent(nmToken);
+    const redirect = await apiFetch(
+      `/api/v1/sources/netmirror/stream/70000001?xso_token=${tokenQuery}`,
+      { redirect: 'manual' },
+      nmBase,
+      '',
+    );
+    assert.equal(redirect.status, 302);
+    const location = redirect.headers.get('location');
+    assert.match(location, /^\/api\/v1\/sources\/netmirror\/hls\/70000001\?ott=nf&xso_token=/);
+
+    const master = await apiFetch(
+      `/api/v1/sources/netmirror/hls/70000001?xso_token=${tokenQuery}`,
+      {},
+      nmBase,
+      '',
+    );
+    assert.equal(master.status, 200);
+    const masterText = await master.text();
+    assert.match(masterText, /hls\/70000001\?ott=nf&u=0&xso_token=/);
+
+    const variant = await apiFetch(
+      `/api/v1/sources/netmirror/hls/70000001?ott=nf&u=1&xso_token=${tokenQuery}`,
+      {},
+      nmBase,
+      '',
+    );
+    assert.equal(variant.status, 200);
+    const variantText = await variant.text();
+    assert.match(variantText, /hls-seg\/70000001\?ott=nf&u=1&s=0&xso_token=/);
+  });
+
+  test('the HLS master playlist rewrites attributes and relative URIs to slots', async () => {
     const res = await nmGet('/api/v1/sources/netmirror/hls/70000001');
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /application\/vnd\.apple\.mpegurl/);
     const text = await res.text();
     assert.match(text, /^#EXTM3U/);
-    assert.match(text, /\/api\/v1\/sources\/netmirror\/hls\/70000001\?ott=nf&u=\d+/);
+    assert.match(text, /URI="\/api\/v1\/sources\/netmirror\/hls\/70000001\?ott=nf&u=0"/);
+    assert.match(text, /^\/api\/v1\/sources\/netmirror\/hls\/70000001\?ott=nf&u=1$/m);
+    assert.match(text, /^\/api\/v1\/sources\/netmirror\/hls\/70000001\?ott=nf&u=2$/m);
     assert.ok(!text.includes('mock-cdn.example'), 'no upstream hosts leak into the playlist');
+    assert.ok(!text.includes('1080.m3u8'), 'relative variant names are resolved and rewritten');
+  });
+
+  test('HLS variant playlists rewrite EXT-X-MAP attributes and segment lines', async () => {
+    const fmp4 = await nmGet('/api/v1/sources/netmirror/hls/70000001?ott=nf&u=1');
+    assert.equal(fmp4.status, 200);
+    const fmp4Text = await fmp4.text();
+    assert.match(fmp4Text, /URI="\/api\/v1\/sources\/netmirror\/hls-seg\/70000001\?ott=nf&u=1&s=0"/);
+    assert.match(fmp4Text, /^\/api\/v1\/sources\/netmirror\/hls-seg\/70000001\?ott=nf&u=1&s=1$/m);
+    assert.ok(!fmp4Text.includes('init.mp4'));
+    assert.ok(!fmp4Text.includes('seg1.m4s'));
+
+    const subtitle = await nmGet('/api/v1/sources/netmirror/hls/70000001?ott=nf&u=0');
+    assert.equal(subtitle.status, 200);
+    assert.match(await subtitle.text(), /hls-seg\/70000001\?ott=nf&u=0&s=0/);
   });
 
   test('HLS segments proxy through and sniff MPEG-TS content type', async () => {
-    const res = await nmGet('/api/v1/sources/netmirror/hls-seg/70000001?u=0&s=0');
+    const res = await nmGet('/api/v1/sources/netmirror/hls-seg/70000001?u=2&s=0');
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-type'), 'video/mp2t');
     const buf = Buffer.from(await res.arrayBuffer());
     assert.deepEqual([...buf.slice(0, 2)], [0x47, 0x40]);
+  });
+
+  test('HLS segments sniff fMP4 init/media and WebVTT subtitle payloads', async () => {
+    const init = await nmGet('/api/v1/sources/netmirror/hls-seg/70000001?u=1&s=0');
+    assert.equal(init.status, 200);
+    assert.equal(init.headers.get('content-type'), 'video/mp4');
+    assert.equal(Buffer.from(await init.arrayBuffer()).subarray(4, 8).toString('ascii'), 'ftyp');
+
+    const seg = await nmGet('/api/v1/sources/netmirror/hls-seg/70000001?u=1&s=1');
+    assert.equal(seg.status, 200);
+    assert.equal(seg.headers.get('content-type'), 'video/mp4');
+
+    const vtt = await nmGet('/api/v1/sources/netmirror/hls-seg/70000001?u=0&s=0');
+    assert.equal(vtt.status, 200);
+    assert.equal(vtt.headers.get('content-type'), 'text/vtt; charset=utf-8');
+    assert.match(await vtt.text(), /^WEBVTT/);
+  });
+
+  test('HLS variant playlists are cached across segment requests', async () => {
+    const before = nmVariantFetches;
+    const first = await nmGet('/api/v1/sources/netmirror/hls-seg/70000003?u=2&s=0');
+    assert.equal(first.status, 200);
+    const afterFirst = nmVariantFetches;
+    assert.equal(afterFirst, before + 1, 'first segment request loads the variant playlist once');
+
+    const second = await nmGet('/api/v1/sources/netmirror/hls-seg/70000003?u=2&s=1');
+    assert.equal(second.status, 200);
+    assert.equal(nmVariantFetches, afterFirst, 'subsequent segments reuse the cached variant playlist');
   });
 
   test('netmirror posters proxy through the movie poster route', async () => {
@@ -1985,23 +2109,33 @@ describe('phisher and mega content API', () => {
     assert.equal(buf[1], 0xd8);
   });
 
-  test('Mega Repository aggregates NetMirror and Phisher into one feed', async () => {
+  test('Mega Repository aggregates every NetMirror OTT section and both Phisher providers', async () => {
     const res = await phGet('/api/v1/sources/mega/home?limit=6');
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.repo, 'mega');
-    assert.deepEqual(body.sections.map((s) => s.key), ['netmirror', 'phisher-anipm', 'phisher-yts']);
+    assert.deepEqual(body.sections.map((s) => s.key), [
+      'netmirror-nf',
+      'netmirror-pv',
+      'netmirror-hs',
+      'phisher-anipm',
+      'phisher-yts',
+    ]);
     assert.equal(body.items.length, 6);
     assert.deepEqual(
-      body.items.slice(0, 3).map((i) => i.repo),
-      ['netmirror', 'phisher', 'phisher'],
+      body.items.slice(0, 5).map((i) => i.repo),
+      ['netmirror', 'netmirror', 'netmirror', 'phisher', 'phisher'],
     );
-    assert.ok(body.items.some((i) => i.id.startsWith('netmirror:nf:')));
-    assert.ok(body.items.some((i) => i.id === 'phisher:anipm:958'));
-    assert.ok(body.items.some((i) => i.id === 'phisher:yts:59301'));
+    assert.deepEqual(
+      body.items.slice(0, 3).map((i) => i.id),
+      ['netmirror:nf:70000001', 'netmirror:pv:70000001', 'netmirror:hs:70000001'],
+    );
+    assert.equal(body.items[3].id, 'phisher:anipm:958');
+    assert.equal(body.items[4].id, 'phisher:yts:59301');
+    assert.equal(body.items[5].id, 'netmirror:nf:70000002');
   });
 
-  test('Mega Repository search merges NetMirror and Phisher matches', async () => {
+  test('Mega Repository search merges every NetMirror OTT and Phisher matches', async () => {
     const missing = await phGet('/api/v1/sources/mega/search');
     assert.equal(missing.status, 400);
     assert.equal((await missing.json()).code, 'MISSING_QUERY');
@@ -2009,8 +2143,10 @@ describe('phisher and mega content API', () => {
     const hero = await phGet('/api/v1/sources/mega/search?q=hero');
     assert.equal(hero.status, 200);
     const heroBody = await hero.json();
-    assert.equal(heroBody.items.length, 1);
-    assert.equal(heroBody.items[0].id, 'netmirror:nf:70000001');
+    assert.deepEqual(
+      heroBody.items.map((i) => i.id),
+      ['netmirror:nf:70000001', 'netmirror:pv:70000001', 'netmirror:hs:70000001'],
+    );
 
     const ashes = await phGet('/api/v1/sources/mega/search?q=ashes');
     assert.equal(ashes.status, 200);
@@ -2034,5 +2170,225 @@ describe('phisher and mega content API', () => {
     const missing = await phGet('/api/v1/sources/mega/movie/bogus');
     assert.equal(missing.status, 404);
     assert.equal((await missing.json()).code, 'SOURCE_NOT_FOUND');
+  });
+
+  /* ---------------- Unified catalogue ---------------- */
+
+  test('Unified catalogue stays behind the same-origin session gate', async () => {
+    const list = await phGet('/api/v1/catalog', {}, '');
+    assert.equal(list.status, 401);
+    assert.equal((await list.json()).code, 'SESSION_REQUIRED');
+    const meta = await phGet('/api/v1/catalog/meta', {}, '');
+    assert.equal(meta.status, 401);
+    const random = await phGet('/api/v1/catalog/random', {}, '');
+    assert.equal(random.status, 401);
+  });
+
+  test('Unified home merges archive, every NetMirror OTT and both Phisher providers', async () => {
+    const res = await phGet('/api/v1/catalog?limit=24');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.total, 25);
+    assert.equal(body.sort, 'popular');
+    assert.equal(body.hasMore, true);
+    assert.deepEqual(
+      body.sources.map((s) => [s.key, s.count]),
+      [
+        ['archive', 6],
+        ['netmirror-nf', 5],
+        ['netmirror-pv', 5],
+        ['netmirror-hs', 5],
+        ['phisher-anipm', 2],
+        ['phisher-yts', 2],
+      ],
+    );
+    assert.deepEqual(
+      body.items.slice(0, 6).map((i) => i.id),
+      [
+        'beta-noir',
+        'netmirror:nf:70000001',
+        'netmirror:pv:70000001',
+        'netmirror:hs:70000001',
+        'phisher:anipm:958',
+        'phisher:yts:59301',
+      ],
+    );
+    const netmirror = body.items.find((i) => i.id === 'netmirror:nf:70000001');
+    assert.equal(netmirror.source, 'netmirror');
+    assert.equal(netmirror.sourceLabel, 'NetMirror · Netflix');
+    assert.equal(netmirror.kind, 'movie');
+    assert.equal(netmirror.poster, '/api/v1/movies/netmirror%3Anf%3A70000001/poster');
+    assert.ok(netmirror.synopsis.length > 0);
+    assert.equal('_score' in netmirror, false, 'internal score never leaves the server');
+    const anipm = body.items.find((i) => i.id === 'phisher:anipm:958');
+    assert.equal(anipm.sourceLabel, 'AniPm');
+    assert.equal(anipm.kind, 'series');
+    const yts = body.items.find((i) => i.id === 'phisher:yts:59301');
+    assert.equal(yts.sourceLabel, 'YTS');
+    const archive = body.items.find((i) => i.source === 'archive');
+    assert.equal(archive.sourceLabel, 'XStreamOne Archive');
+    assert.ok(body.items.every((i) => !('_score' in i)));
+  });
+
+  test('Unified catalogue paginates the merged pool', async () => {
+    const page2 = await phGet('/api/v1/catalog?limit=10&page=2');
+    assert.equal(page2.status, 200);
+    const body = await page2.json();
+    assert.equal(body.total, 25);
+    assert.equal(body.totalPages, 3);
+    assert.equal(body.items.length, 10);
+    assert.equal(body.hasMore, true);
+
+    const page3 = await phGet('/api/v1/catalog?limit=10&page=3');
+    const last = await page3.json();
+    assert.equal(last.items.length, 5);
+    assert.equal(last.hasMore, false);
+
+    const allIds = [...body.items, ...last.items].map((i) => i.id);
+    assert.equal(new Set([...body.items.map((i) => i.id), ...last.items.map((i) => i.id)]).size, allIds.length);
+  });
+
+  test('Unified search fans out over archive, NetMirror and Phisher', async () => {
+    const hero = await phGet('/api/v1/catalog?q=hero');
+    assert.equal(hero.status, 200);
+    const heroBody = await hero.json();
+    assert.equal(heroBody.sort, 'relevance');
+    assert.equal(heroBody.total, 3);
+    assert.deepEqual(
+      heroBody.items.map((i) => i.id),
+      ['netmirror:nf:70000001', 'netmirror:pv:70000001', 'netmirror:hs:70000001'],
+    );
+
+    const ashes = await phGet('/api/v1/catalog?q=ashes');
+    const ashesBody = await ashes.json();
+    assert.deepEqual(ashesBody.items.map((i) => i.id), ['phisher:yts:59301']);
+
+    const mock = await phGet('/api/v1/catalog?q=mock');
+    const mockBody = await mock.json();
+    assert.deepEqual(
+      mockBody.items.map((i) => i.id).sort(),
+      ['phisher:anipm:42', 'phisher:yts:59302'],
+    );
+
+    const anime = await phGet('/api/v1/catalog?q=naruto');
+    const animeBody = await anime.json();
+    assert.deepEqual(animeBody.items.map((i) => i.id), ['phisher:anipm:958']);
+
+    const noir = await phGet('/api/v1/catalog?q=noir');
+    const noirBody = await noir.json();
+    assert.deepEqual(
+      noirBody.items.map((i) => i.id).sort(),
+      ['Gamma_Short', 'beta-noir'],
+    );
+    assert.ok(noirBody.items.every((i) => i.source === 'archive'));
+
+    const none = await phGet('/api/v1/catalog?q=zzzznothing');
+    const noneBody = await none.json();
+    assert.equal(noneBody.total, 0);
+    assert.deepEqual(noneBody.items, []);
+  });
+
+  test('Unified catalogue filters across every source', async () => {
+    const genre = await phGet('/api/v1/catalog?genre=Film%20Noir&limit=60');
+    assert.equal(genre.status, 200);
+    const genreBody = await genre.json();
+    assert.equal(genreBody.total, 2);
+    assert.ok(genreBody.items.every((i) => i.genres.includes('Film Noir')));
+
+    const year = await phGet('/api/v1/catalog?year=2024&limit=60');
+    const yearBody = await year.json();
+    assert.equal(yearBody.total, 13);
+    assert.ok(yearBody.items.every((i) => i.year === 2024));
+
+    const rating = await phGet('/api/v1/catalog?minRating=8&limit=60');
+    const ratingBody = await rating.json();
+    assert.equal(ratingBody.total, 13);
+    assert.ok(ratingBody.items.every((i) => i.rating >= 8));
+
+    const runtime = await phGet('/api/v1/catalog?maxRuntime=600&limit=60');
+    const runtimeBody = await runtime.json();
+    assert.deepEqual(
+      runtimeBody.items.map((i) => i.id).sort(),
+      ['Delta Cartoon', 'Gamma_Short'],
+    );
+
+    const combined = await phGet('/api/v1/catalog?genre=Drama&year=2025&limit=60');
+    const combinedBody = await combined.json();
+    assert.deepEqual(
+      combinedBody.items.map((i) => i.id),
+      ['netmirror:nf:70000002', 'netmirror:pv:70000002', 'netmirror:hs:70000002'],
+    );
+  });
+
+  test('Unified catalogue sorts the merged pool explicitly', async () => {
+    const title = await (await phGet('/api/v1/catalog?sort=title&limit=60')).json();
+    assert.equal(title.sort, 'title');
+    assert.equal(title.total, 25);
+    assert.equal(title.items[0].id, 'Alpha_Adventure.1940');
+    assert.equal(title.items[0].title, 'Alpha Adventure');
+    const titles = title.items.map((i) => i.title);
+    assert.deepEqual(titles, [...titles].sort((a, b) => a.localeCompare(b)));
+
+    const newest = await (await phGet('/api/v1/catalog?sort=newest&limit=60')).json();
+    assert.equal(newest.items[0].id, 'phisher:yts:59301');
+    assert.equal(newest.items[0].year, 2027);
+
+    const oldest = await (await phGet('/api/v1/catalog?sort=oldest&limit=60')).json();
+    assert.equal(oldest.items[0].id, 'Epsilon Silent');
+    assert.equal(oldest.items[0].year, 1920);
+
+    const rating = await (await phGet('/api/v1/catalog?sort=rating&limit=60')).json();
+    assert.equal(rating.items[0].id, 'phisher:anipm:958');
+    assert.ok(rating.items.every((i, idx, arr) => idx === 0 || (arr[idx - 1].rating ?? 0) >= (i.rating ?? 0)));
+
+    const runtime = await (await phGet('/api/v1/catalog?sort=runtime&limit=60')).json();
+    assert.equal(runtime.items[0].id, 'Delta Cartoon');
+    assert.ok(runtime.items.every((i, idx, arr) => idx === 0 || (arr[idx - 1].runtime || 0) <= (i.runtime || 0)));
+
+    const random = await (await phGet('/api/v1/catalog?sort=random&limit=60')).json();
+    assert.equal(random.sort, 'random');
+    assert.equal(random.total, 25);
+    assert.equal(new Set(random.items.map((i) => i.id)).size, 25);
+
+    const fallback = await (await phGet('/api/v1/catalog?sort=bogus&limit=5')).json();
+    assert.equal(fallback.sort, 'popular');
+    assert.equal(fallback.items.length, 5);
+  });
+
+  test('Unified catalogue meta spans the whole merged pool', async () => {
+    const res = await phGet('/api/v1/catalog/meta');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.total, 25);
+    assert.deepEqual(
+      body.sources.map((s) => [s.key, s.live, s.count]),
+      [
+        ['archive', false, 6],
+        ['netmirror-nf', true, 5],
+        ['netmirror-pv', true, 5],
+        ['netmirror-hs', true, 5],
+        ['phisher-anipm', true, 2],
+        ['phisher-yts', true, 2],
+      ],
+    );
+    const genreNames = body.genres.map((g) => g.name);
+    for (const name of ['Action', 'Drama', 'Film Noir', 'Animation', 'Adventure']) {
+      assert.ok(genreNames.includes(name), `genre ${name} present`);
+    }
+    const years = body.years.map((y) => y.year);
+    for (const y of [2027, 2025, 2024, 2008, 1952, 1920]) {
+      assert.ok(years.includes(y), `year ${y} present`);
+    }
+    assert.equal(body.genres.reduce((sum, g) => sum + g.count, 0) > 0, true);
+  });
+
+  test('Unified random returns one public item from any source', async () => {
+    const res = await phGet('/api/v1/catalog/random');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('cache-control'), /no-store/);
+    const body = await res.json();
+    assert.ok(typeof body.id === 'string' && body.id.length > 0);
+    assert.ok(['archive', 'netmirror', 'phisher'].includes(body.source));
+    assert.equal('_score' in body, false);
   });
 });

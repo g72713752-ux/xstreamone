@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/g72713752-ux/xstreamone/actions/workflows/ci.yml/badge.svg)](https://github.com/g72713752-ux/xstreamone/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-ffb224.svg)](LICENSE)
 
-**XstreamOne** — *open cinema, beautifully streamed* — is a complete, self-contained movie streaming site and custom in-browser player for a curated catalogue of **public-domain and Creative Commons films**. Every film streams from its original Internet Archive source, with its licence shown on the page. No accounts, no ads, no tracking, no npm dependencies.
+**XstreamOne** — *open cinema, beautifully streamed* — is a complete, self-contained movie streaming site and custom in-browser player. Its catalogue merges the 240-film public-domain/CC Internet Archive library with live **NetMirror** (Netflix, Prime Video, Disney+/Hotstar mirrors via the NewTV backend), **AniPm** and **YTS** feeds into one combined home page, browse grid, search index and detail/watch flow. Archive and NetMirror titles play in-browser; AniPm episodes open in a new tab and YTS torrents hand off to the local torrent client. No accounts, no ads, no tracking, no npm dependencies.
 
 **Live:** [xstreamone.vercel.app](https://xstreamone.vercel.app) · **Repo:** [github.com/g72713752-ux/xstreamone](https://github.com/g72713752-ux/xstreamone)
 
-> **A note on the source request.** The original brief referenced `yomovies.marketing`. That site distributes copyrighted films without a licence, so XstreamOne does **not** scrape, mirror, link to or stream from it. Instead, XstreamOne delivers the same feature set — hero carousel, trending and curated rails, genre browsing, search, filters, watchlist, continue watching, recommendations, multi-quality streaming, subtitle tracks, share links and random play — from legally redistributable films on the Internet Archive. Every catalogue item is admitted only if its archive metadata carries an explicit public-domain or Creative Commons licence URL.
+> **Scope note.** The 240 baked catalogue films come exclusively from the Internet Archive and are admitted only when their archive metadata carries an explicit public-domain or Creative Commons licence URL. NetMirror, AniPm and YTS titles are fetched live from the upstream providers named below and are not distributed by this repository.
 
 ---
 
@@ -14,18 +14,19 @@
 
 | Area | What you get |
 | --- | --- |
-| **Catalogue** | 240 curated films (1903–2016) across 19 genres, 410 stream sources, 124 subtitled titles. Baked into `server/data/catalog.json` for instant startup. |
+| **Catalogue** | One merged index: 240 curated archive films (1903–2016, 410 stream sources, 124 subtitled titles) plus live NetMirror (`nf`, `pv`, `hs`), AniPm and YTS pools. Catalogue meta reports ~360 titles across 6 sources, 142 genres and 90 years at steady state; baked archive data loads instantly from `server/data/catalog.json`. |
 | **Interface** | Netflix-style streaming design: near-black canvas, signature red accent, XstreamOne wordmark and gradient X icon, transparent-to-solid header with expandable search and guest profile menu, 16:9 landscape cards, full-bleed title pages and a mobile bottom navigation bar. |
-| **Home** | Auto-advancing billboard hero carousel (Play / More Info / My List), ranked **Top 10 Today** rail, genre chip strip, ten curated landscape-art rails (Trending Now, Newest Additions, Top Rated, Film Noir, Sci-Fi & Beyond, Gothic & Horror, Animation Classics, Westerns, The Silent Era, Quick Gems) and Continue Watching. |
-| **Browse & search** | Debounced full-text search (title, director, genre, synopsis), genre / decade / runtime / rating filters, six sort orders, active-filter pills, clear-all, load-more pagination, shareable URLs and browser back/forward support. |
+| **Home** | Auto-advancing billboard hero from the six most popular titles across every source, Continue Watching, a genre strip, **All Titles** (popular) and **Newest Releases** rails, each round-robin interleaved across archive, NetMirror, AniPm and YTS. No per-source tabs, chips or rails. |
+| **Browse & search** | One unified grid and debounced search across every source (title, director, genre, synopsis) with no source selector; genre / year / decade / runtime / rating filters, six sort orders, active-filter pills, clear-all, load-more pagination, shareable URLs and browser back/forward support. |
 | **Film detail** | Full-bleed backdrop with a landscape key-art card, genre links, synopsis, About sidebar with facts table (director, runtime, audience, quality, subtitles, licence, date added), watchlist, share, archive-source link and a “More like this” rail. |
 | **Custom player** | Play/pause, 10-second skip, drag-to-seek progress bar with buffered ranges and hover time tooltip, volume slider, mute, playback speed (0.5×–2×), quality switching that preserves position, WebVTT subtitles with language menu, Picture-in-Picture, fullscreen, auto-hiding controls, keyboard shortcuts, error recovery with retry/next-source, end screen with replay and up-next links, resume-where-you-left-off, and Media Session (OS/lock-screen) integration. |
 | **Library** | Watchlist stored in `localStorage` under `xstreamone:*` keys with a live header badge; progress tracking across sessions; Continue Watching rail on the home page. Data saved under the earlier `orvessa:*`, `kuvio:*`, `reelhaven:*` or `bestone:*` keys migrates automatically on first load. |
-| **Sources** | Three Cloudstream repositories wired in — **NetMirror**, **Phisher Repo** and the **Mega Repository**. 100+ providers are fetched and normalised server-side, browsable on `/sources` with live search and repository / language / type / status filters, per-repository pages, a same-origin icon proxy with generated fallbacks, an “Add to Cloudstream” button that copies the repo URL, and a repository strip on the home page. |
-| **NetMirror content** | XstreamOne fetches **real movies and shows** from the NetMirror repository (Netflix, Prime Video, Disney+/Hotstar mirrors): a server-side NewTV adapter resolves the hidden API, pulls home feeds and live search, and streams HLS through same-origin playlist/segment proxies with an hls.js fallback — playable in every browser. |
-| **Phisher Repo & Mega content** | Two reachable Phisher Repo providers are wired live: **AniPm** (anime browse, search, series detail with every episode/sub/dub and Settlar embed playback) and **YTS** (movie browse, search, details with torrent/magnet links). The **Mega Repository** route aggregates NetMirror + AniPm + YTS into one feed. Browse gains source chips for *archive / NetMirror / Phisher Repo / Mega Repository* and the home page gets rails for each. |
+| **Sources** | Three Cloudstream repositories listed for reference — **NetMirror**, **Phisher Repo** and the **Mega Repository**. 100+ providers are fetched and normalised server-side, browsable on `/sources` with live search and repository / language / type / status filters, per-repository pages, a same-origin icon proxy with generated fallbacks and an “Add to Cloudstream” button that copies the repo URL. The Sources page is metadata only; all watchable content lives in the unified catalogue. |
+| **NetMirror content** | Real movies and series from the NewTV backend (Netflix, Prime Video, Disney+/Hotstar mirrors) play **in the browser**. The server resolves the rotating API base, rewrites every HLS master/variant playlist URI (including `URI="..."` attributes) to same-origin `/api/v1/sources/netmirror/hls/…` and `/hls-seg/…` routes, caches playlists for 5 minutes, propagates the page token, and sniffs segment content types (WebVTT, fMP4, MPEG-TS, raw audio/video). The player uses the vendored **hls.js 1.5.17** whenever MSE is available and native HLS only on browsers without it. Series expose every episode as a labelled source (`S1 E1 · <title>`), switchable from the player's source menu. |
+| **Unified catalogue** | `server/unified.mjs` merges archive, NetMirror (`nf`, `pv`, `hs`), AniPm and YTS into one listing with round-robin interleaving for popular/relevance, explicit sorts (rating, newest, oldest, title, runtime, random), shared filters and stable source labels (`XStreamOne Archive`, `NetMirror · Netflix` etc., `AniPm`, `YTS`). Home pools 24/source (10 min cache), search pools 16/source (5 min cache). |
+| **Phisher Repo content** | Two reachable Phisher Repo providers are wired live: **AniPm** (anime browse, search, series detail with every episode/sub/dub; playback opens the provider's Settlar embed in a new tab because the embed refuses to be framed) and **YTS** (movie browse, search, details with torrent/magnet links; the player's external panel hands the magnet to the local torrent client). The legacy Mega aggregate routes still combine NetMirror + AniPm + YTS. |
 | **Private inner API** | The single-page app is powered by an internal JSON/media API under `/api/v1`. It is **not a public API service**: there is no documentation page, no OpenAPI spec, no CORS and no cross-origin access. Requests need either the signed page token embedded in the HTML shell or a server-signed, HttpOnly, `SameSite=Strict` session cookie; cross-site fetch metadata is rejected and requests are rate-limited per IP. |
-| **Hardening** | Strict CSP with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: same-origin`, locked-down `Permissions-Policy`, HSTS behind HTTPS, path-traversal protection and HTML escaping throughout. |
+| **Hardening** | Strict CSP with `script-src 'self'`, `worker-src 'self' blob:` (for the hls.js worker), `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: same-origin`, locked-down `Permissions-Policy`, HSTS behind HTTPS, path-traversal protection and HTML escaping throughout. |
 
 ---
 
@@ -106,7 +107,10 @@ The browser loads the page, receives the signed page token and session cookie, a
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/v1/health` | Liveness probe: `{ ok, name, version, movies, uptimeSec }`. |
-| `GET /api/v1/home` | Featured films, curated collections, top genres and stats for the home page. |
+| `GET /api/v1/catalog` | Unified catalogue across archive, NetMirror, AniPm and YTS (`q`, `genre`, `year`, `decade`, `minRating`, `maxRuntime`, `sort`, `page`, `limit`). |
+| `GET /api/v1/catalog/meta` | Unified facets: total, sources, genres, years, decades. |
+| `GET /api/v1/catalog/random` | One random public title from any source. |
+| `GET /api/v1/home` | Archive featured films, curated collections, top genres and stats (legacy archive view). |
 | `GET /api/v1/movies` | List, search and filter (`q`, `genre`, `decade`, `year`, `minRating`, `maxRuntime`, `sort`, `page`, `limit`). |
 | `GET /api/v1/movies/{id}` | Full detail with `sources` (same-origin `streamUrl`), `subtitles` and `related`. |
 | `GET /api/v1/movies/{id}/related?limit=8` | Recommendations scored by shared genre, director and era. |
@@ -122,7 +126,7 @@ Raw archive URLs are not present in API JSON; the front end only requests same-o
 
 ## Player
 
-The player (`public/player.js`) is built directly on `HTMLVideoElement` — no third-party player library.
+The player (`public/player.js`) is built directly on `HTMLVideoElement`, with the vendored **hls.js 1.5.17** (`public/vendor/hls.min.js`, same-origin) loaded lazily for HLS sources on browsers without native HLS. It prefers hls.js whenever MSE is available and uses native playback only where hls.js is unsupported.
 
 - **Transport:** play/pause (button, big centre button, click on video, `Space`/`K`), skip ±10 s (`←`/`→` or `J`/`L`, on-screen buttons), replay from the end screen.
 - **Seeking:** pointer drag/click on the progress bar with a live time tooltip, buffered-range indicator, played marker, `0`–`9` keys jump to 0–90 %.
@@ -131,7 +135,7 @@ The player (`public/player.js`) is built directly on `HTMLVideoElement` — no t
 - **Subtitles:** language menu loaded from converted WebVTT tracks; `C` toggles captions on/off; tracks are re-applied after a quality switch.
 - **Sound:** mute toggle, volume slider, `↑`/`↓` adjust in 5 % steps, `M` mutes; respects saved preferences.
 - **Display:** fullscreen (`F` or double-click), Picture-in-Picture (`P`), auto-hiding controls after 2.8 s of inactivity, responsive layout that keeps the player and title together on screen.
-- **Resilience:** a failed source shows a clear overlay with **Retry** and **Try another source** (hidden when no alternative exists); a toast announces the interruption; the next source resumes near the last position.
+- **Resilience:** a failed source shows a clear overlay with **Retry** and **Try another source** (hidden when no alternative exists); a toast announces the interruption; the next source resumes near the last position. HLS errors retry the network load up to three times and call `recoverMediaError()` up to twice before failing.
 - **Resume & Continue Watching:** progress is saved every few seconds while playing, on pause, on tab hide and on navigation. Reloading resumes with a “Resumed from …” toast; the home page gains a Continue Watching rail with progress bars. Finishing a film clears its progress and shows an end screen with replay and up-next picks.
 - **Media Session:** title, director, artwork and play/pause/seek actions are exposed to OS media controls and lock screens.
 - **External sources:** provider streams that cannot play inside `<video>` (AniPm's Settlar embed, YTS magnet links) open a dedicated in-player panel: the player resolves the source route, shows the ready link and hands it to a new tab or the local torrent client. Episode/quality lists (including long-running anime with hundreds of episodes) stay scrollable in the quality menu.
@@ -159,8 +163,9 @@ xstreamone/
 │   ├── app.mjs               request handler: token/session gate, private API, proxies, static + SPA fallback
 │   ├── catalog.mjs           catalogue indexing, filtering, search, collections, stats, SRT→VTT
 │   ├── repos.mjs             source-repository feeds: fetch, cache, normalise Cloudstream providers
-│   ├── sources.mjs           NetMirror (NewTV) content adapter: home, search, detail, HLS proxy
+│   ├── sources.mjs           NetMirror (NewTV) content adapter: home, search, detail, HLS proxy/rewrite/cache
 │   ├── sources-phisher.mjs   Phisher Repo adapters (AniPm, YTS) and the Mega Repository aggregate
+│   ├── unified.mjs           unified catalogue merging archive + NetMirror + AniPm + YTS (pooling, filters, sorts, random)
 │   └── data/
 │       ├── catalog.json      baked catalogue (240 films, ~390 KB)
 │       └── index.html        HTML shell (app.js shell, sprite, header/footer/bottom nav) — tokenised per response
@@ -170,9 +175,10 @@ xstreamone/
 │   ├── player.js             custom video player
 │   ├── app.js                router, views, interactions
 │   ├── favicon.svg
+│   ├── vendor/hls.min.js     vendored hls.js 1.5.17 (same-origin, lazily loaded for HLS playback)
 │   └── fonts/                self-hosted Anton + Inter (woff2)
 └── test/
-    └── api.test.mjs          75 Node tests against a fixture catalogue + mock Range upstream + mock repo/provider feeds
+    └── api.test.mjs          87 Node tests against a fixture catalogue + mock Range upstream + mock repo/provider feeds
 ```
 
 ### Routing
@@ -221,8 +227,8 @@ Beyond listing the repositories, XstreamOne **fetches actual movies and shows** 
 - **Resolve** — the provider hides its API behind rotating base64 domains; the adapter calls `checknewtv.php`, decodes the returned `token_hash` and caches the real API base for 12 hours.
 - **Home / search** — `main.php` (curated categories) and `search.php?s=` are enriched with `post.php` detail so every card carries a real title, year, genres, runtime, rating and poster.
 - **Detail** — `post.php?id=` returns movies (`type=m`) or series (`type=t`), including episodes and seasons; series episodes are paginated via `episodes.php`.
-- **Playback** — `player.php?id=` returns an HLS (`.m3u8`) link. The adapter rewrites every playlist and segment URI to a same-origin route (`/api/v1/sources/netmirror/hls/…` and `…/hls-seg/…`), so playback works under the strict CSP with no upstream host allow-listed. MPEG-TS segments are content-sniffed because some NewTV CDNs mislabel them as `image/jpeg`.
-- **Player** — `public/player.js` uses native HLS on Safari and lazily loads the vendored `public/vendor/hls.min.js` (hls.js) everywhere else, so every browser can play NetMirror streams.
+- **Playback** — `player.php?id=` returns an HLS (`.m3u8`) link. The adapter rewrites every playlist URI — plain lines and `URI="..."` attributes, with relative URLs resolved against the playlist URL — to same-origin routes (`/api/v1/sources/netmirror/hls/:id?ott=&u=N` and `/hls-seg/:id?ott=&u=&s=M`), caches master/variant playlists for 5 minutes, propagates the page token (`xso_token`) into rewritten playlists, follows nested masters once, and treats direct media playlists as slot 0. Segments are content-sniffed (WebVTT, fMP4 `ftyp`, MPEG-TS `0x47`, raw audio/video, with extension fallbacks) because some NewTV CDNs mislabel MPEG-TS as `image/jpeg`. No upstream host is allow-listed in the CSP.
+- **Player** — `public/player.js` prefers the vendored `public/vendor/hls.min.js` (hls.js 1.5.17) whenever `Hls.isSupported()` (MSE) is true — Chromium advertises native HLS via `canPlayType` but its native pipeline cannot decode these streams — and falls back to native HLS only where MSE/hls.js is unavailable. hls.js runs with `enableWorker: true` (blob worker allowed by `worker-src 'self' blob:`), three network retries and two media recoveries before surfacing the error overlay.
 
 NetMirror items use ids of the form `netmirror:<ott>:<id>` (ott is `nf`, `pv` or `hs`). They flow through the normal catalogue routes, so `/movie/:id`, `/watch/:id`, search, the watchlist and the home rails all work with them unchanged.
 
@@ -238,7 +244,13 @@ NetMirror items use ids of the form `netmirror:<ott>:<id>` (ott is `nf`, `pv` or
 | `GET /api/v1/sources/netmirror/hls-seg/:id?ott=&u=&s=` | Proxied HLS segment |
 | `GET /api/v1/sources/image?u=` | Same-origin proxy for remote artwork |
 
-On the website, the **Home** page shows a “NetMirror — Netflix, Prime & Disney+” rail, the **Browse** page gains an *XstreamOne archive / NetMirror / Phisher Repo / Mega Repository* source toggle, and the **Sources** page shows live NetMirror and Phisher picks above the provider filters.
+On the website, NetMirror titles are part of the **single unified catalogue**: they appear in the home rails, the browse grid, search results, genre/year filters and random play alongside archive, AniPm and YTS titles. There is no separate NetMirror tab or source toggle, and the **Sources** page lists repository metadata only.
+
+| Unified route | Returns |
+| --- | --- |
+| `GET /api/v1/catalog?q=&genre=&year=&decade=&minRating=&maxRuntime=&sort=&page=&limit=` | Merged, filtered, sorted and paginated titles across archive, NetMirror `nf`/`pv`/`hs`, AniPm and YTS |
+| `GET /api/v1/catalog/meta` | Combined totals, genres, years, decades and per-source counts |
+| `GET /api/v1/catalog/random` | One random public title from any source |
 
 ---
 
@@ -299,7 +311,7 @@ Catalogue snapshots can drift as archive items change; if a stream or poster goe
 npm test
 ```
 
-`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the XstreamOne app backed by a fixture catalogue. It covers **75 tests**:
+`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the XstreamOne app backed by a fixture catalogue. It covers **87 tests**:
 
 - **SRT→WebVTT** — commas, short fractions, missing hours, BOM/CRLF, pass-through.
 - **Catalogue API** — health, summary shape, pagination/clamping, every filter and sort, search relevance, `/search` validation, detail/related/404s, genres, years, collections (including hiding sparse shelves), home feed, random, stats and licence breakdown.
@@ -309,8 +321,11 @@ npm test
 - **Web app & static files** — index shell and security headers (CSP, CORP, COOP, frame denial, permissions policy, HSTS over HTTPS), MIME types for modules/CSS/fonts, SPA fallback routes (including dotted film ids such as `Night.Of.The.Living.Dead_1080p`), missing-asset 404s, path-traversal protection, gzip for HTML/JS, `HEAD`.
 - **Vercel Function entrypoint** — `api/index.mjs` serves the tokenised shell for `/` and SPA routes, gates the API, handles the `/api/index.mjs` rewrite-destination fallback, and answers stream routes with a `302` to archive.org.
 - **NetMirror, Phisher & Mega content** — mock NewTV, AniPm and YTS upstreams covering home/search/detail/stream for each provider, embed-session handshake and backup fallback, YTS magnet construction and invalid-hash rejection, poster proxies, the Mega aggregate and its search merge, and session-gate enforcement.
+- **Unified catalogue** — session gate, home merge and pagination across all six sources, interleaved ordering, search across sources, shared filters, explicit sorts, combined meta and random selection.
 
-The app was additionally verified end-to-end in Chromium (Playwright) across desktop (1440×900) and mobile (390×844): XstreamOne shell and branding, header search and profile menu, legacy storage migration, hero carousel, Top 10 Today and rails, genre chips, browse filters/search/pagination/history, title page, live archive playback, every player control and shortcut, quality switching, captions, fullscreen, Picture-in-Picture, resume/Continue Watching, My List, 404 (including dotted film ids), blocked external API access, cookie-free browsing (tokens only), automatic recovery after a live server restart and zero unexpected console errors. The same suite was re-run against a local simulation of the Vercel routing (CDN static files + `api/index.mjs` Function + `302` streaming from archive.org) with **11/11 steps passing** and zero console errors.
+The app was additionally verified end-to-end in Chromium (Playwright) across desktop (1440×900) and mobile (390×844): XstreamOne shell and branding, header search and profile menu, legacy storage migration, hero carousel, genre chips, unified home rails, browse filters/search/pagination/history across all sources with no source toggles, title pages for archive/NetMirror/AniPm/YTS, live archive playback, every player control and shortcut, quality switching, captions, fullscreen, Picture-in-Picture, resume/Continue Watching, My List, 404 (including dotted film ids), blocked external API access, cookie-free browsing (tokens only), automatic recovery after a live server restart and zero unexpected console errors. Live NetMirror verification covered: movie `netmirror:nf:20557937` playing in-app via hls.js (currentTime advancing, 1280×720, no decode error), series `netmirror:hs:1271337098` listing all 8 episodes in the player source menu and switching from S1 E1 to S1 E2 with playback advancing, playlist rewriting with no upstream host leaks, MPEG-TS segment sniffing and clean H.264 decode via ffmpeg, plus the AniPm external embed panel and YTS magnet panel with six quality variants.
+
+**Honest limits:** NetMirror, AniPm and YTS depend on live third-party services — if their upstreams are down or change their APIs, those pools shrink or return `502` while the archive catalogue keeps working. AniPm episodes cannot play inside the app because the upstream embed forbids iframing; they open in a new tab. YTS has no in-browser stream; it provides magnet/torrent handoff only. Of the 100+ Phisher Repo plugins listed on `/sources`, only AniPm and YTS are wired for content — the rest are Cloudflare-blocked, depend on the defunct `enc-dec.app` service, or need per-provider reversing. The deployed `xstreamone.vercel.app` only reflects this work after the commit is pushed and Vercel redeploys.
 
 ---
 

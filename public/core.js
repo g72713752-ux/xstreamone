@@ -262,6 +262,10 @@ export function pickSummary(movie) {
     sourceCount: Number(movie.sourceCount ?? movie.sources?.length) || 0,
     hasSubtitles: Boolean(movie.hasSubtitles ?? (movie.subtitles?.length > 0)),
     license,
+    ...(movie.source ? { source: String(movie.source) } : {}),
+    ...(movie.sourceLabel ? { sourceLabel: String(movie.sourceLabel) } : {}),
+    ...(movie.kind ? { kind: String(movie.kind) } : {}),
+    ...(movie.synopsis ? { synopsis: String(movie.synopsis).slice(0, 400) } : {}),
   };
 }
 

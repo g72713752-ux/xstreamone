@@ -10,6 +10,7 @@ import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
 import { createRepos } from './repos.mjs';
 import { createSources } from './sources.mjs';
 import { createPhisherSources, createMegaSources } from './sources-phisher.mjs';
+import { createUnifiedCatalog } from './unified.mjs';
 
 const VERSION = '1.0.0';
 const UA = 'XstreamOne/1.0 (+public-domain catalogue demo)';
@@ -49,8 +50,9 @@ const MIME = {
 const CSP =
   "default-src 'self'; img-src 'self' data: blob:; " +
   "media-src 'self' blob: https://archive.org https://*.archive.org; " +
-  "style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; " +
-  "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+  "style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; " +
+  "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; " +
+  "form-action 'self'; object-src 'none'";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 // The HTML shell and baked catalogue live under server/data so they ship with
@@ -111,6 +113,7 @@ export function createApp(options = {}) {
   const sources = createSources({ fetchImpl: sourcesFetchImpl, now });
   const phisher = createPhisherSources({ fetchImpl: phisherFetchImpl, now });
   const mega = createMegaSources({ netmirror: sources, phisher, now });
+  const unified = createUnifiedCatalog({ catalog, sources, phisher, now });
   const publicRoot = resolve(publicDir);
   const shellPath = resolve(templatePath);
   const redirectStreams = streamMode === 'redirect';
@@ -326,11 +329,21 @@ export function createApp(options = {}) {
     if (!movie && id.startsWith('netmirror:')) {
       const parts = id.split(':');
       const ott = ['nf', 'pv', 'hs'].includes(parts[1]) ? parts[1] : 'nf';
-      try {
-        const item = await sources.detail(parts.slice(2).join(':'), ott);
-        posterUrl = String(item.poster || '');
-      } catch {
-        // Serve the generated placeholder poster below.
+      const rawId = parts.slice(2).join(':');
+      const remembered = sources.posterFor(rawId, ott);
+      if (remembered) {
+        posterUrl = String(remembered.poster || '');
+        posterReferer = String(remembered.referer || '');
+        posterTitle = String(remembered.title || '');
+      } else {
+        try {
+          const item = await sources.detail(rawId, ott);
+          posterUrl = String(item.poster || '');
+          posterReferer = String(item.posterReferer || '');
+          posterTitle = String(item.title || '');
+        } catch {
+          // Serve the generated placeholder poster below.
+        }
       }
     }
     if (!movie && id.startsWith('phisher:')) {
@@ -346,6 +359,9 @@ export function createApp(options = {}) {
     if (!movie && !posterUrl) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
 
     let cached = posterCache.get(id);
+    // A placeholder generated before the upstream poster was known is retried
+    // after a short pause instead of sticking for the life of the process.
+    if (cached && cached.fallback && now() - cached.at > 60_000) cached = null;
     if (!cached) {
       if (posterUrl && /^https?:\/\//i.test(posterUrl)) {
         try {
@@ -378,6 +394,7 @@ export function createApp(options = {}) {
           fallback: true,
         };
       }
+      cached.at = now();
       posterCache.set(id, cached);
       if (posterCache.size > 500) posterCache.delete(posterCache.keys().next().value);
     }
@@ -550,13 +567,42 @@ export function createApp(options = {}) {
     sendBuffer(req, res, 200, cached.buf, cached.type, 'private, max-age=86400');
   }
 
+  // Series expose one selectable source per episode; films expose their HLS
+  // stream. Every stream URL lands on the same-origin playlist proxy.
+  function shapeNetmirrorSources(item, ott) {
+    const base = '/api/v1/sources/netmirror/stream/';
+    const suffix = `?ott=${encodeURIComponent(ott)}`;
+    if (item.kind === 'series' && Array.isArray(item.episodes) && item.episodes.length) {
+      return item.episodes.map((ep) => {
+        const season = ep.season || 1;
+        const number = ep.episode || 1;
+        return {
+          label: `S${season} E${number} · ${ep.title || 'Episode'}`,
+          height: 0,
+          width: 0,
+          size: 0,
+          streamUrl: `${base}${encodeURIComponent(ep.id)}${suffix}`,
+        };
+      });
+    }
+    return [
+      {
+        label: 'HLS',
+        height: 0,
+        width: 0,
+        size: 0,
+        streamUrl: `${base}${encodeURIComponent(item.rawId)}${suffix}`,
+      },
+    ];
+  }
+
   async function shapeNetmirrorMovie(id) {
     const parts = String(id).split(':');
     const ott = ['nf', 'pv', 'hs'].includes(parts[1]) ? parts[1] : 'nf';
     const rawId = parts.slice(2).join(':');
     const item = await sources.detail(rawId, ott);
-    const eid = encodeURIComponent(item.rawId);
     const posterSrc = item.poster ? `/api/v1/sources/image?u=${encodeURIComponent(item.poster)}` : '';
+    const sourcesList = shapeNetmirrorSources(item, ott);
     return {
       id,
       title: item.title,
@@ -567,7 +613,7 @@ export function createApp(options = {}) {
       downloads: 0,
       poster: posterSrc,
       backdrop: posterSrc,
-      sourceCount: 1,
+      sourceCount: sourcesList.length,
       hasSubtitles: false,
       license: item.license,
       synopsis: item.synopsis,
@@ -577,15 +623,7 @@ export function createApp(options = {}) {
       kind: item.kind,
       episodes: item.episodes,
       seasons: item.seasons,
-      sources: [
-        {
-          label: 'HLS',
-          height: 0,
-          width: 0,
-          size: 0,
-          streamUrl: `/api/v1/sources/netmirror/stream/${eid}?ott=${encodeURIComponent(ott)}`,
-        },
-      ],
+      sources: sourcesList,
       subtitles: [],
       related: [],
     };
@@ -733,6 +771,29 @@ export function createApp(options = {}) {
     }
 
     // ---- Catalogue routes ----
+    if (pathname === '/api/v1/catalog') {
+      try {
+        return sendJson(req, res, 200, await unified.list(Object.fromEntries(sp.entries())));
+      } catch {
+        return sendError(req, res, 502, 'Unified catalogue unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    if (pathname === '/api/v1/catalog/meta') {
+      try {
+        return sendJson(req, res, 200, await unified.meta());
+      } catch {
+        return sendError(req, res, 502, 'Unified catalogue metadata unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    if (pathname === '/api/v1/catalog/random') {
+      try {
+        const item = await unified.random();
+        if (!item) return sendError(req, res, 404, 'Catalogue is empty', 'EMPTY_CATALOGUE');
+        return sendJson(req, res, 200, item, {}, 'no-store');
+      } catch {
+        return sendError(req, res, 502, 'Unified catalogue unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
     if (pathname === '/api/v1/health') {
       return sendJson(req, res, 200, {
         ok: true,
@@ -836,10 +897,9 @@ export function createApp(options = {}) {
       if (!id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
       try {
         const item = await sources.detail(id, sourceOtt);
-        const streamUrl = `/api/v1/sources/netmirror/stream/${encodeURIComponent(item.rawId)}?ott=${encodeURIComponent(sourceOtt)}`;
         return sendJson(req, res, 200, {
           ...item,
-          sources: [{ label: 'HLS', height: 0, width: 0, size: 0, streamUrl }],
+          sources: shapeNetmirrorSources(item, sourceOtt),
         });
       } catch {
         return sendError(req, res, 502, 'NetMirror details unavailable', 'SOURCE_UNAVAILABLE');
@@ -851,7 +911,8 @@ export function createApp(options = {}) {
       if (!id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
       try {
         await sources.stream(id, sourceOtt);
-        const playlist = `/api/v1/sources/netmirror/hls/${encodeURIComponent(id)}?ott=${encodeURIComponent(sourceOtt)}`;
+        const pageToken = hasValidApiToken(req, url) ? readApiToken(req, url) : '';
+        const playlist = `/api/v1/sources/netmirror/hls/${encodeURIComponent(id)}?ott=${encodeURIComponent(sourceOtt)}${pageToken ? `&xso_token=${encodeURIComponent(pageToken)}` : ''}`;
         res.writeHead(302, { Location: playlist, 'Cache-Control': 'no-store', 'Content-Length': '0' });
         return res.end();
       } catch {
@@ -863,9 +924,10 @@ export function createApp(options = {}) {
       const id = safeDecode(m[1]);
       if (!id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
       try {
+        const pageToken = hasValidApiToken(req, url) ? readApiToken(req, url) : '';
         const text = sp.has('u')
-          ? await sources.hlsVariant(id, sourceOtt, clampInt(sp.get('u'), 0, 64, 0))
-          : await sources.hlsMaster(id, sourceOtt);
+          ? await sources.hlsVariant(id, sourceOtt, clampInt(sp.get('u'), 0, 64, 0), pageToken)
+          : await sources.hlsMaster(id, sourceOtt, pageToken);
         return sendBuffer(req, res, 200, Buffer.from(text, 'utf8'), 'application/vnd.apple.mpegurl; charset=utf-8', 'private, max-age=60');
       } catch {
         return sendError(req, res, 502, 'NetMirror playlist unavailable', 'SOURCE_UNAVAILABLE');

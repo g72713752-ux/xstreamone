@@ -323,7 +323,7 @@ export function initPlayer({ movie, root, addCleanup }) {
     if (menuMode === 'settings') {
       const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
       els.menu.innerHTML = `
-        <div class="p-menu-title">Quality</div>
+        <div class="p-menu-title">Video sources</div>
         <div class="p-menu-section">
           ${sources.map((s, i) => `<button type="button" class="p-menu-item${i === sourceIndex ? ' active' : ''}" data-source="${i}" role="menuitemradio" aria-checked="${i === sourceIndex}"><span>${esc(s.label)}${s.size ? ` · ${fmtSize(s.size)}` : ''}</span>${i === sourceIndex ? icon('check') : ''}</button>`).join('')}
         </div>
@@ -610,8 +610,24 @@ export function initPlayer({ movie, root, addCleanup }) {
     }
   }
 
-  // NetMirror streams are HLS (m3u8). Safari plays them natively; other
-  // browsers get hls.js (vendored, same-origin) so every source stays playable.
+  function showPlaybackError(message) {
+    shell.classList.remove('buffering');
+    shell.classList.add('has-error');
+    paintPlayState();
+    if (message) els.errorMsg.textContent = message;
+    const s = sources[sourceIndex];
+    els.errorMsg.textContent = message || `The ${s.label} stream didn’t load — the archive may be briefly unreachable. Retry, or switch to another source.`;
+    els.nextSource.hidden = !sources.some((_, i) => i !== sourceIndex && !failedSources.has(i));
+    if (!errorNotified) {
+      errorNotified = true;
+      toast('Stream interrupted — retrying is usually enough', 'error', 'info');
+    }
+    wake();
+  }
+
+  // NetMirror streams are HLS (m3u8). Chromium advertises canPlayType for HLS
+  // even though its native pipeline cannot decode the stream, so hls.js is the
+  // primary path whenever MSE is available; native HLS is only for iOS Safari.
   async function attachSource(url) {
     shell.classList.remove('external-mode');
     if (hlsInstance) {
@@ -623,27 +639,50 @@ export function initPlayer({ movie, root, addCleanup }) {
       hlsInstance = null;
     }
     const isHls = /\.m3u8($|\?)/i.test(url) || url.includes('/sources/netmirror/');
-    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
-    if (isHls && !nativeHls) {
+    if (isHls) {
+      let Hls = null;
       try {
-        const Hls = await loadHlsLibrary();
-        if (destroyed) return;
-        hlsInstance = new Hls({
+        Hls = await loadHlsLibrary();
+      } catch {
+        Hls = null;
+      }
+      if (destroyed) return;
+      if (Hls && Hls.isSupported()) {
+        // Drop any native src left by a previous attach so MSE owns the element.
+        video.removeAttribute('src');
+        try {
+          video.load();
+        } catch {
+          // ignore
+        }
+        const inst = new Hls({
           enableWorker: true,
           backBufferLength: 60,
           capLevelToPlayerSize: true,
         });
-        hlsInstance.on(Hls.Events.ERROR, (_evt, data) => {
-          if (!data || !data.fatal || destroyed) return;
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hlsInstance.startLoad();
-          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hlsInstance.recoverMediaError();
-          else shell.classList.add('has-error');
+        hlsInstance = inst;
+        let networkRetries = 0;
+        let mediaRetries = 0;
+        inst.on(Hls.Events.ERROR, (_evt, data) => {
+          if (!data || !data.fatal || destroyed || hlsInstance !== inst) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 3) {
+            networkRetries += 1;
+            setTimeout(() => {
+              if (!destroyed && hlsInstance === inst) inst.startLoad();
+            }, 500 * networkRetries);
+            return;
+          }
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+            mediaRetries += 1;
+            inst.recoverMediaError();
+            return;
+          }
+          failedSources.add(sourceIndex);
+          showPlaybackError();
         });
-        hlsInstance.loadSource(url);
-        hlsInstance.attachMedia(video);
+        inst.loadSource(url);
+        inst.attachMedia(video);
         return;
-      } catch {
-        // Fall through to native playback.
       }
     }
     video.src = url;
@@ -903,17 +942,7 @@ export function initPlayer({ movie, root, addCleanup }) {
     if (destroyed) return;
     if (!video.getAttribute('src')) return;
     failedSources.add(sourceIndex);
-    shell.classList.remove('buffering');
-    shell.classList.add('has-error');
-    paintPlayState();
-    const s = sources[sourceIndex];
-    els.errorMsg.textContent = `The ${s.label} stream didn’t load — the archive may be briefly unreachable. Retry, or switch to another source.`;
-    els.nextSource.hidden = !sources.some((_, i) => i !== sourceIndex && !failedSources.has(i));
-    if (!errorNotified) {
-      errorNotified = true;
-      toast('Stream interrupted — retrying is usually enough', 'error', 'info');
-    }
-    wake();
+    showPlaybackError();
   }
 
   video.addEventListener('loadedmetadata', onLoadedMetadata);
