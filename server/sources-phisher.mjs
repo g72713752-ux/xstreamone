@@ -6,8 +6,8 @@
 //
 //   anipm — AniPm (ani.pm): anime browse / search / series detail, and
 //           playback through the Settlar embed session handshake.
-//   yts   — YTS (yts.bz): movie catalogue, search, details and torrent/magnet
-//           links (no in-browser stream — the torrent client does the pulling).
+//   yts   — YTS (yts.bz): movie catalogue, search, details and in-app
+//           playback through the IMDb-matched vidsrc.si embed.
 //
 // Every result is normalised into XstreamOne movie objects with ids shaped
 // `phisher:<provider>:<rawId>` so the catalogue detail/poster routes can
@@ -15,6 +15,7 @@
 // this origin.
 
 import { NETMIRROR_OTTS } from './sources.mjs';
+import { createImdbMatcher, imdbEmbedUrl, FALLBACK_TTL_MS, FALLBACK_MISS_TTL_MS } from './imdb.mjs';
 
 const PHISHER_TIMEOUT_MS = 15000;
 const HOME_TTL_MS = 30 * 60 * 1000;
@@ -48,9 +49,9 @@ export const PHISHER_PROVIDERS = [
     name: 'YTS',
     label: 'YTS — Movies',
     description:
-      'YTS movie catalogue: browse, search and film details with 1080p/720p/2160p torrent and magnet links.',
+      'YTS movie catalogue: browse, search and film details with in-app HD playback through the IMDb-matched embed player.',
     siteUrl: 'https://yts.bz/',
-    playMode: 'download',
+    playMode: 'iframe',
     media: 'movies',
   },
 ];
@@ -178,7 +179,7 @@ function normalizeAnipm(raw) {
 function normalizeYts(raw) {
   if (!raw || raw.id == null) return null;
   const id = String(raw.id);
-  const title = String(raw.title_long || raw.title || raw.title_english || id).trim();
+  const title = String(raw.title || raw.title_english || raw.title_long || id).trim();
   const poster = String(raw.large_cover_image || raw.medium_cover_image || raw.background_image || '').trim();
   const banner = String(raw.background_image || raw.large_cover_image || '').trim();
   return {
@@ -204,19 +205,13 @@ function normalizeYts(raw) {
     episodes: [],
     seasons: [],
     torrents: Array.isArray(raw.torrents) ? raw.torrents : [],
+    imdbId: /^tt\d{5,}$/.test(String(raw.imdb_code || '').trim()) ? String(raw.imdb_code).trim() : null,
     license: { ...PHISHER_LICENSE, name: 'Phisher Repo · YTS' },
     sourceUrl: String(raw.url || `https://yts.bz/movies/${raw.slug || id}`),
     origin: 'https://yts.bz',
     language: raw.language || null,
     mpaRating: raw.mpa_rating || null,
   };
-}
-
-function magnetFor(hash, title) {
-  const h = String(hash || '').trim();
-  if (!/^[A-Fa-f0-9]{40}$/.test(h)) return '';
-  const dn = encodeURIComponent(String(title || 'video'));
-  return `magnet:?xt=urn:btih:${h.toUpperCase()}&dn=${dn}&tr=udp://tracker.opentrackr.org:1337/announce&tr=udp://open.demonii.com:1337/announce&tr=udp://tracker.openbittorrent.com:6969/announce`;
 }
 
 export function createPhisherSources(options = {}) {
@@ -231,6 +226,8 @@ export function createPhisherSources(options = {}) {
   const homeCache = new Map();
   const searchCache = new Map();
   const detailCache = new Map();
+  const imdb = createImdbMatcher({ fetchImpl, now });
+  const imdbCache = new Map();
 
   async function fetchJson(url, headers = {}) {
     const res = await fetchImpl(url, {
@@ -456,51 +453,57 @@ export function createPhisherSources(options = {}) {
     const raw = data && data.data && data.data.movie;
     const item = normalizeYts(raw);
     if (!item) throw new Error('YTS movie_details returned no usable data');
+    if (!item.imdbId) {
+      const lookup = await imdb.find({ title: item.title, year: item.year, kind: 'movie' });
+      item.imdbId = lookup || null;
+    }
     const value = { ...item, fetchedAt: now() };
     detailCache.set(`yts:${id}`, { at: now(), value });
     return value;
   }
 
-  function ytsSources(item) {
-    // YTS torrent rows carry quality ("1080p") but no pixel height, so rank on
-    // the quality label and fall back to height if a row ever provides it.
-    const heightOf = (t) =>
-      Number(t && t.height) || Number.parseInt(String((t && t.quality) || ''), 10) || 0;
-    const torrents = [...(item.torrents || [])].sort((a, b) => heightOf(b) - heightOf(a));
-    return torrents
-      .filter((t) => t && t.hash)
-      .map((t) => {
-        const hash = String(t.hash).toUpperCase();
-        const quality = String(t.quality || '').trim() || 'Auto';
-        const type = String(t.type || '').trim();
-        const size = Number(t.size_bytes) || 0;
-        const params = new URLSearchParams({ hash });
-        return {
-          label: `${quality}${type ? ` ${type}` : ''}`,
-          height: Number.parseInt(quality, 10) || 0,
-          width: 0,
-          size,
-          playMode: 'external',
-          streamUrl: `/api/v1/sources/phisher/stream/yts/${encodeURIComponent(item.rawId)}?${params.toString()}`,
-        };
-      });
+  async function resolveYtsImdb(item) {
+    const explicit = String((item && item.imdbId) || '').trim();
+    if (/^tt\d{5,}$/.test(explicit)) return explicit;
+    const key = String((item && item.rawId) || (item && item.id) || '');
+    const cached = imdbCache.get(key);
+    if (cached && now() - cached.at < (cached.value ? FALLBACK_TTL_MS : FALLBACK_MISS_TTL_MS)) return cached.value;
+    const found = await imdb.find({ title: item && item.title, year: item && item.year, kind: 'movie' });
+    imdbCache.set(key, { at: now(), value: found || '' });
+    return found || '';
   }
 
-  async function ytsStream(rawId, { hash = '' } = {}) {
-    const wanted = String(hash || '').trim().toUpperCase();
-    if (!/^[A-F0-9]{40}$/.test(wanted)) throw new Error('Invalid torrent hash');
+  // YTS has no legal in-browser stream of its own. Every title resolves to the
+  // IMDb-matched vidsrc embed so playback stays in the app instead of handing
+  // off to an external torrent client. One HD source per film.
+  async function ytsSources(item) {
+    const imdbId = await resolveYtsImdb(item);
+    if (!imdbId) return [];
+    const url = imdbEmbedUrl(imdbId, { kind: 'movie' });
+    if (!url) return [];
+    return [
+      {
+        label: 'HD',
+        height: 1080,
+        width: 0,
+        size: 0,
+        playMode: 'iframe',
+        provider: 'vidsrc',
+        streamUrl: url,
+      },
+    ];
+  }
+
+  async function ytsStream(rawId) {
     const item = await ytsDetail(rawId);
-    const torrent = (item.torrents || []).find((t) => String(t.hash || '').toUpperCase() === wanted);
-    if (!torrent) throw new Error('Torrent not found for this movie');
-    const magnet = magnetFor(wanted, item.title);
-    if (!magnet) throw new Error('Could not build a magnet link');
+    const imdbId = await resolveYtsImdb(item);
+    if (!imdbId) throw new Error('No IMDb match for this YTS title');
+    const url = imdbEmbedUrl(imdbId, { kind: 'movie' });
     return {
-      type: 'magnet',
+      type: 'embed',
       provider: 'yts',
-      url: magnet,
-      torrentUrl: String(torrent.url || ''),
-      quality: torrent.quality || null,
-      size: Number(torrent.size_bytes) || 0,
+      url,
+      imdbId,
       title: item.title,
     };
   }
@@ -602,7 +605,12 @@ export function createPhisherSources(options = {}) {
   function sourcesFor(item) {
     if (!item) return [];
     if (item.provider === 'anipm') return anipmSources(item);
-    if (item.provider === 'yts') return ytsSources(item);
+    if (item.provider === 'yts') {
+      const imdbId = String(item.imdbId || '').trim();
+      const url = imdbEmbedUrl(imdbId, { kind: 'movie' });
+      if (!url) return [];
+      return [{ label: 'HD', height: 1080, width: 0, size: 0, playMode: 'iframe', provider: 'vidsrc', streamUrl: url }];
+    }
     return [];
   }
 

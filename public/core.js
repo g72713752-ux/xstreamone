@@ -249,7 +249,7 @@ export function posterUrl(id) {
 
 export function pickSummary(movie) {
   if (!movie || !movie.id) return null;
-  const license = typeof movie.license === 'string' ? movie.license : movie.license?.name || 'Public Domain';
+  const license = typeof movie.license === 'string' ? movie.license : movie.license?.name || 'Streaming source';
   return {
     id: String(movie.id),
     title: movie.title || 'Untitled',

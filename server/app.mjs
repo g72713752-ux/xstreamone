@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
+import { srtToVtt } from './catalog.mjs';
+import { imdbEmbedUrl } from './imdb.mjs';
 import { createRepos } from './repos.mjs';
 import { createSources } from './sources.mjs';
 import { createPhisherSources, createMegaSources } from './sources-phisher.mjs';
@@ -14,7 +15,7 @@ import { createYoMoviesSources } from './sources-yomovies.mjs';
 import { createUnifiedCatalog } from './unified.mjs';
 
 const VERSION = '1.0.0';
-const UA = 'XstreamOne/1.0 (+public-domain catalogue demo)';
+const UA = 'XstreamOne/1.0';
 const SESSION_COOKIE = 'xso_session';
 // Signed, page-scoped token embedded in the HTML shell. It lets the site's own
 // JavaScript and media tags authenticate even when cookies or fetch-metadata
@@ -53,16 +54,15 @@ const YOMOVIES_UA =
 
 const CSP =
   "default-src 'self'; img-src 'self' data: blob:; " +
-  "media-src 'self' blob: https://archive.org https://*.archive.org https://*.moviesdl.site; " +
+  "media-src 'self' blob: https://*.moviesdl.site; " +
   "style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; " +
   "font-src 'self'; connect-src 'self' blob: https://tv.imgcdn.kim; frame-src 'self' https://vidsrc.si; frame-ancestors 'none'; base-uri 'self'; " +
   "form-action 'self'; object-src 'none'";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
-// The HTML shell and baked catalogue live under server/data so they ship with
-// the Vercel Function bundle (see vercel.json: includeFiles "server/data/**")
-// and are never served directly by the CDN without token injection.
-const DEFAULT_CATALOG_PATH = join(SERVER_DIR, 'data', 'catalog.json');
+// The HTML shell lives under server/data so it ships with the Vercel Function
+// bundle (see vercel.json: includeFiles "server/data/**") and is never served
+// directly by the CDN without token injection.
 const DEFAULT_TEMPLATE_PATH = join(SERVER_DIR, 'data', 'index.html');
 const DEFAULT_PUBLIC_DIR = join(SERVER_DIR, '..', 'public');
 
@@ -80,9 +80,54 @@ function clampInt(value, min, max, fallback) {
   return Math.min(max, Math.max(min, n));
 }
 
+function buildPosterSvg(movie) {
+  let hash = 2166136261;
+  for (const ch of String(movie.id || movie.title || '')) {
+    hash ^= ch.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hue = Math.abs(hash) % 360;
+  const esc = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  const words = String(movie.title || 'Untitled').split(/\s+/);
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    if ((line + ' ' + word).trim().length > 18 && line) {
+      lines.push(line.trim());
+      line = word;
+    } else {
+      line = (line + ' ' + word).trim();
+    }
+    if (lines.length === 3) break;
+  }
+  if (line && lines.length < 4) lines.push(line.trim());
+  const shown = lines.slice(0, 4);
+  const fontSize = shown.length >= 3 ? 52 : shown.length === 2 ? 60 : 70;
+  const startY = 320 - (shown.length - 1) * (fontSize * 0.52);
+  const text = shown
+    .map((l, i) => `<text x="56" y="${Math.round(startY + i * fontSize * 1.02)}" font-family="Arial Narrow, Arial, sans-serif" font-weight="800" font-size="${fontSize}" fill="#ffffff" letter-spacing="-1">${esc(l)}</text>`)
+    .join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900" viewBox="0 0 600 900">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="hsl(${hue} 42% 22%)"/>
+      <stop offset="1" stop-color="#0d0f1e"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="900" fill="url(#g)"/>
+  <text x="56" y="72" font-family="Arial, sans-serif" font-size="22" font-weight="800" fill="#4da3ff" letter-spacing="4">XSTREAMONE</text>
+  ${text}
+</svg>`;
+}
+
 export function createApp(options = {}) {
   const {
-    catalogPath = DEFAULT_CATALOG_PATH,
     publicDir = DEFAULT_PUBLIC_DIR,
     templatePath = DEFAULT_TEMPLATE_PATH,
     fetchImpl = fetch,
@@ -90,8 +135,8 @@ export function createApp(options = {}) {
     rateLimits = {},
     securityHeaders = true,
     // On Vercel the Function cannot proxy a whole film for 90+ minutes, so
-    // stream routes answer with a 302 to the archive.org CDN instead; locally
-    // (and on any long-running Node host) streams are proxied same-origin.
+    // the YoMovies stream route answers with a 302 to the signed CDN instead;
+    // locally (and on any long-running Node host) streams are proxied same-origin.
     streamMode = process.env.XSTREAMONE_STREAM_MODE || (process.env.VERCEL ? 'redirect' : 'proxy'),
     sessionSecret: configuredSecret,
     // Source-repository integration (NetMirror, Phisher Repo, Mega Repository).
@@ -106,10 +151,8 @@ export function createApp(options = {}) {
     // YoMovies content adapter (yomovies2.lat + ymdl.store): fetched server-side.
     yomoviesFetchImpl = fetchImpl,
   } = options;
-  if (!catalogPath) throw new Error('createApp requires catalogPath');
   if (!publicDir) throw new Error('createApp requires publicDir');
 
-  const catalog = createCatalog(loadCatalogFile(catalogPath));
   const repos = createRepos({
     fetchImpl: reposFetchImpl,
     now,
@@ -120,7 +163,7 @@ export function createApp(options = {}) {
   const phisher = createPhisherSources({ fetchImpl: phisherFetchImpl, now });
   const yomovies = createYoMoviesSources({ fetchImpl: yomoviesFetchImpl, now });
   const mega = createMegaSources({ netmirror: sources, phisher, yomovies, now });
-  const unified = createUnifiedCatalog({ catalog, sources, phisher, yomovies, now });
+  const unified = createUnifiedCatalog({ sources, phisher, yomovies, now });
   const publicRoot = resolve(publicDir);
   const shellPath = resolve(templatePath);
   const redirectStreams = streamMode === 'redirect';
@@ -337,11 +380,10 @@ export function createApp(options = {}) {
   }
 
   async function handlePoster(req, res, id) {
-    let movie = catalog.rawMovie(id);
-    let posterUrl = movie ? String(movie.poster || '') : '';
+    let posterUrl = '';
     let posterReferer = '';
     let posterTitle = '';
-    if (!movie && id.startsWith('netmirror:')) {
+    if (id.startsWith('netmirror:')) {
       const parts = id.split(':');
       const ott = ['nf', 'pv', 'hs'].includes(parts[1]) ? parts[1] : 'nf';
       const rawId = parts.slice(2).join(':');
@@ -361,7 +403,7 @@ export function createApp(options = {}) {
         }
       }
     }
-    if (!movie && id.startsWith('phisher:')) {
+    if (id.startsWith('phisher:')) {
       try {
         const item = await phisher.movieById(id);
         posterUrl = String(item.poster || '');
@@ -371,7 +413,7 @@ export function createApp(options = {}) {
         // Serve the generated placeholder poster below.
       }
     }
-    if (!movie && id.startsWith('yomovies:')) {
+    if (id.startsWith('yomovies:')) {
       try {
         const item = await yomovies.movieById(id);
         posterUrl = String(item.poster || '');
@@ -380,7 +422,7 @@ export function createApp(options = {}) {
         // Serve the generated placeholder poster below.
       }
     }
-    if (!movie && !posterUrl) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
+    if (!posterUrl && !posterTitle) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
 
     let cached = posterCache.get(id);
     // A placeholder generated before the upstream poster was known is retried
@@ -406,14 +448,11 @@ export function createApp(options = {}) {
         }
       }
       if (!cached) {
-        const svgSource = movie || {
-          id,
-          title: posterTitle || String(id).split(':').filter(Boolean).pop() || 'NetMirror',
-          year: null,
-          genres: [],
-        };
         cached = {
-          buf: Buffer.from(catalog.posterSvg(svgSource)),
+          buf: Buffer.from(buildPosterSvg({
+            id,
+            title: posterTitle || String(id).split(':').filter(Boolean).pop() || 'XstreamOne',
+          })),
           type: 'image/svg+xml; charset=utf-8',
           fallback: true,
         };
@@ -424,104 +463,6 @@ export function createApp(options = {}) {
     }
     const cache = cached.fallback ? 'private, max-age=300' : 'private, max-age=86400';
     sendBuffer(req, res, 200, cached.buf, cached.type, cache);
-  }
-
-  async function handleStream(req, res, id, searchParams) {
-    const movie = catalog.rawMovie(id);
-    if (!movie) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
-    const sourceRaw = searchParams.get('source');
-    const sourceIndex = sourceRaw == null || sourceRaw === '' ? 0 : Number(sourceRaw);
-    if (!Number.isInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= movie.sources.length) {
-      return sendError(req, res, 404, 'Stream source not found', 'SOURCE_NOT_FOUND');
-    }
-    const source = movie.sources[sourceIndex];
-    if (!source || !/^https?:\/\//i.test(source.url)) {
-      return sendError(req, res, 404, 'Stream source not found', 'SOURCE_NOT_FOUND');
-    }
-
-    if (redirectStreams) {
-      // Vercel/short-lived functions: let the browser stream from the archive
-      // CDN directly (Range requests, seeking and long playback keep working).
-      res.writeHead(302, {
-        Location: source.url,
-        'Cache-Control': 'no-store',
-        'Content-Length': '0',
-      });
-      return res.end();
-    }
-
-    const controller = new AbortController();
-    const headers = { 'User-Agent': UA, Accept: '*/*' };
-    if (req.headers.range) headers.Range = req.headers.range;
-
-    res.on('close', () => {
-      if (!res.writableFinished) controller.abort();
-    });
-
-    let upstream;
-    try {
-      upstream = await fetchImpl(source.url, {
-        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-        headers,
-        redirect: 'follow',
-        signal: controller.signal,
-      });
-    } catch (err) {
-      if (res.headersSent) return res.destroy();
-      return sendError(req, res, 502, 'Upstream stream unavailable', 'UPSTREAM_UNAVAILABLE');
-    }
-
-    if (!upstream.ok && upstream.status !== 206 && upstream.status !== 416) {
-      return sendError(req, res, 502, `Upstream stream returned HTTP ${upstream.status}`, 'UPSTREAM_UNAVAILABLE');
-    }
-
-    const out = {
-      'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
-      'Accept-Ranges': 'bytes',
-      'Cache-Control': 'private, max-age=3600',
-    };
-    for (const name of ['content-length', 'content-range', 'last-modified', 'etag']) {
-      const value = upstream.headers.get(name);
-      if (value) out[name.replace(/(^|-)([a-z])/g, (_, p, c) => p + c.toUpperCase())] = value;
-    }
-    res.writeHead(upstream.status === 206 ? 206 : upstream.status === 416 ? 416 : 200, out);
-    if (req.method === 'HEAD' || !upstream.body) {
-      res.end();
-      return;
-    }
-    try {
-      await pipeline(Readable.fromWeb(upstream.body), res);
-    } catch {
-      if (!res.destroyed) res.destroy();
-    }
-  }
-
-  async function handleSubtitles(req, res, id, indexRaw) {
-    const movie = catalog.rawMovie(id);
-    if (!movie) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
-    const index = Number.parseInt(indexRaw, 10);
-    const sub = movie.subtitles[index];
-    if (!sub) return sendError(req, res, 404, 'Subtitle not found', 'SUBTITLE_NOT_FOUND');
-    const key = `${id}:${index}`;
-    let text = vttCache.get(key);
-    if (text == null) {
-      try {
-        const upstream = await fetchImpl(sub.url, {
-          headers: { 'User-Agent': UA, Accept: '*/*' },
-          redirect: 'follow',
-          signal: AbortSignal.timeout(20000),
-        });
-        if (!upstream.ok) throw new Error(`HTTP ${upstream.status}`);
-        const raw = await upstream.text();
-        text = /\.vtt$/i.test(sub.url) || sub.format === 'vtt' ? raw : srtToVtt(raw);
-        vttCache.set(key, text);
-        if (vttCache.size > 300) vttCache.delete(vttCache.keys().next().value);
-      } catch {
-        return sendError(req, res, 502, 'Subtitle source unavailable', 'UPSTREAM_UNAVAILABLE');
-      }
-    }
-    const buf = Buffer.from(text, 'utf8');
-    sendBuffer(req, res, 200, buf, 'text/vtt; charset=utf-8', 'private, max-age=86400');
   }
 
   async function handleRepoIcon(req, res, id) {
@@ -591,23 +532,52 @@ export function createApp(options = {}) {
     sendBuffer(req, res, 200, cached.buf, cached.type, 'private, max-age=86400');
   }
 
-  // Series expose one selectable source per episode; films expose their HLS
-  // stream. Every stream URL lands on the same-origin playlist proxy.
-  function shapeNetmirrorSources(item, ott) {
+  // NetMirror's own HLS copies are ~10-minute promos, not the full film. Prefer
+  // the IMDb-matched vidsrc embed for the real runtime; keep the HLS playlist
+  // only as a fallback when no IMDb title matches.
+  async function shapeNetmirrorSources(item, ott) {
+    const kind = item.kind === 'series' ? 'series' : 'movie';
+    const imdbId = await sources.imdbLookup({ title: item.title, year: item.year, kind }).catch(() => '');
     const base = '/api/v1/sources/netmirror/stream/';
     const suffix = `?ott=${encodeURIComponent(ott)}`;
-    if (item.kind === 'series' && Array.isArray(item.episodes) && item.episodes.length) {
+    if (kind === 'series' && Array.isArray(item.episodes) && item.episodes.length) {
       return item.episodes.map((ep) => {
         const season = ep.season || 1;
         const number = ep.episode || 1;
+        const label = `S${season} E${number} · ${ep.title || 'Episode'}`;
+        const embed = imdbId ? imdbEmbedUrl(imdbId, { kind: 'series', season, episode: number }) : '';
+        if (embed) {
+          return {
+            label,
+            height: 1080,
+            width: 0,
+            size: 0,
+            playMode: 'iframe',
+            provider: 'vidsrc',
+            streamUrl: embed,
+          };
+        }
         return {
-          label: `S${season} E${number} · ${ep.title || 'Episode'}`,
+          label,
           height: 0,
           width: 0,
           size: 0,
           streamUrl: `${base}${encodeURIComponent(ep.id)}${suffix}`,
         };
       });
+    }
+    if (imdbId) {
+      return [
+        {
+          label: 'HD',
+          height: 1080,
+          width: 0,
+          size: 0,
+          playMode: 'iframe',
+          provider: 'vidsrc',
+          streamUrl: imdbEmbedUrl(imdbId, { kind: 'movie' }),
+        },
+      ];
     }
     return [
       {
@@ -626,7 +596,7 @@ export function createApp(options = {}) {
     const rawId = parts.slice(2).join(':');
     const item = await sources.detail(rawId, ott);
     const posterSrc = item.poster ? `/api/v1/sources/image?u=${encodeURIComponent(item.poster)}` : '';
-    const sourcesList = shapeNetmirrorSources(item, ott);
+    const sourcesList = await shapeNetmirrorSources(item, ott);
     return {
       id,
       title: item.title,
@@ -685,7 +655,7 @@ export function createApp(options = {}) {
       related: [],
       provider: item.provider,
       providerLabel: item.providerLabel,
-      playMode: item.provider === 'anipm' ? 'embed' : 'external',
+      playMode: item.provider === 'anipm' ? 'embed' : 'iframe',
     };
   }
 
@@ -820,7 +790,7 @@ export function createApp(options = {}) {
     }
 
     const isMedia =
-      /^\/api\/v1\/movies\/[^/]+\/(stream|poster|subtitles\/\d+\.vtt)$/.test(pathname) ||
+      /^\/api\/v1\/movies\/[^/]+\/poster$/.test(pathname) ||
       /^\/api\/v1\/repos\/icons\/[^/]+$/.test(pathname) ||
       /^\/api\/v1\/sources\/(netmirror\/(stream|hls|hls-seg|hls-url|seg-url)\/[^/]+|image|phisher\/stream\/[^/]+\/[^/]+|yomovies\/stream\/[^/]+)$/.test(pathname);
     const rate = takeRateLimit(req, isMedia ? 'media' : 'api', isMedia ? mediaRateLimit : apiRateLimit);
@@ -840,38 +810,16 @@ export function createApp(options = {}) {
     }
 
     // ---- Playback routes (specific suffixes first) ----
-    let m = pathname.match(/^\/api\/v1\/movies\/([^/]+)\/stream$/);
-    if (m) {
-      const id = safeDecode(m[1]);
-      if (!id) return sendError(req, res, 400, 'Invalid movie id', 'BAD_REQUEST');
-      return handleStream(req, res, id, sp);
-    }
-    m = pathname.match(/^\/api\/v1\/movies\/([^/]+)\/poster$/);
+    let m = pathname.match(/^\/api\/v1\/movies\/([^/]+)\/poster$/);
     if (m) {
       const id = safeDecode(m[1]);
       if (!id) return sendError(req, res, 400, 'Invalid movie id', 'BAD_REQUEST');
       return handlePoster(req, res, id);
     }
-    m = pathname.match(/^\/api\/v1\/movies\/([^/]+)\/subtitles\/(\d+)\.vtt$/);
-    if (m) {
-      const id = safeDecode(m[1]);
-      if (!id) return sendError(req, res, 400, 'Invalid movie id', 'BAD_REQUEST');
-      return handleSubtitles(req, res, id, m[2]);
-    }
-    m = pathname.match(/^\/api\/v1\/movies\/([^/]+)\/related$/);
-    if (m) {
-      const id = safeDecode(m[1]);
-      if (!id) return sendError(req, res, 400, 'Invalid movie id', 'BAD_REQUEST');
-      if (!catalog.rawMovie(id)) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
-      const limit = clampInt(sp.get('limit'), 1, 24, 8);
-      return sendJson(req, res, 200, { id, related: catalog.related(id, limit), items: catalog.related(id, limit) });
-    }
     m = pathname.match(/^\/api\/v1\/movies\/([^/]+)$/);
     if (m) {
       const id = safeDecode(m[1]);
       if (!id) return sendError(req, res, 400, 'Invalid movie id', 'BAD_REQUEST');
-      const movie = catalog.get(id);
-      if (movie) return sendJson(req, res, 200, movie);
       // NetMirror content ids (netmirror:<ott>:<id>) resolve through the
       // sources adapter and are shaped like catalogue movies.
       if (id.startsWith('netmirror:')) {
@@ -929,45 +877,9 @@ export function createApp(options = {}) {
         ok: true,
         name: 'XstreamOne API',
         version: VERSION,
-        movies: catalog.movies.length,
         uptimeSec: Math.floor((now() - startedAt) / 1000),
       }, {}, 'no-store');
     }
-    if (pathname === '/api/v1/movies') {
-      const query = Object.fromEntries(sp.entries());
-      return sendJson(req, res, 200, catalog.list(query));
-    }
-    if (pathname === '/api/v1/search') {
-      const q = String(sp.get('q') || '').trim();
-      if (!q) return sendError(req, res, 400, 'Missing required query parameter: q', 'MISSING_QUERY');
-      const query = Object.fromEntries(sp.entries());
-      return sendJson(req, res, 200, { query: q, ...catalog.list({ ...query, q, sort: query.sort || 'relevance' }) });
-    }
-    if (pathname === '/api/v1/genres') {
-      const genres = catalog.genres();
-      return sendJson(req, res, 200, { genres, count: genres.length });
-    }
-    if (pathname === '/api/v1/years') {
-      const years = catalog.years();
-      return sendJson(req, res, 200, { years, count: years.length });
-    }
-    if (pathname === '/api/v1/collections') {
-      const collections = catalog.collections();
-      return sendJson(req, res, 200, { collections });
-    }
-    if (pathname === '/api/v1/home') {
-      await repos.ensure();
-      return sendJson(req, res, 200, { ...catalog.home(), repos: repos.summary().repos });
-    }
-    if (pathname === '/api/v1/random') {
-      const id = catalog.randomId();
-      if (!id) return sendError(req, res, 404, 'Catalogue is empty', 'EMPTY_CATALOGUE');
-      return sendJson(req, res, 200, catalog.get(id), {}, 'no-store');
-    }
-    if (pathname === '/api/v1/stats') {
-      return sendJson(req, res, 200, catalog.stats());
-    }
-
     // ---- Source-repository routes (NetMirror, Phisher Repo, Mega Repository) ----
     m = pathname.match(/^\/api\/v1\/repos\/icons\/([^/]+)$/);
     if (m) {
@@ -1029,7 +941,7 @@ export function createApp(options = {}) {
         const item = await sources.detail(id, sourceOtt);
         return sendJson(req, res, 200, {
           ...item,
-          sources: shapeNetmirrorSources(item, sourceOtt),
+          sources: await shapeNetmirrorSources(item, sourceOtt),
         });
       } catch (err) {
         return upstreamError(req, res, 'NetMirror details unavailable', err);
@@ -1402,5 +1314,5 @@ export function createApp(options = {}) {
     handler(req, res);
   });
 
-  return { server, handler, catalog };
+  return { server, handler };
 }

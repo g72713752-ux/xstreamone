@@ -1,10 +1,10 @@
 // Unified catalogue for XstreamOne.
 //
-// One merged pool over the bundled archive, NetMirror (Netflix, Prime Video,
-// Disney+/Hotstar) and the Phisher providers (AniPm, YTS). Live sections are
-// fetched server-side and cached; filters and explicit sorts run across the
-// whole merged pool, while popular/relevance keep the round-robin interleave
-// so every source is represented up front.
+// One merged pool over NetMirror (Netflix, Prime Video, Disney+/Hotstar), the
+// Phisher providers (AniPm, YTS) and YoMovies. Live sections are fetched
+// server-side and cached; filters and explicit sorts run across the whole
+// merged pool, while popular/relevance keep the round-robin interleave so
+// every source is represented up front.
 
 import { NETMIRROR_OTTS } from './sources.mjs';
 
@@ -26,18 +26,6 @@ function cacheSet(map, key, value, limit) {
   map.delete(key);
   map.set(key, value);
   while (map.size > limit) map.delete(map.keys().next().value);
-}
-
-function archiveSummary(catalog, movie, score) {
-  const base = catalog.summary(movie);
-  return {
-    ...base,
-    synopsis: movie.synopsis || '',
-    kind: 'movie',
-    source: 'archive',
-    sourceLabel: 'Internet Archive',
-    _score: score,
-  };
 }
 
 function liveSummary(item, family) {
@@ -159,8 +147,7 @@ function sortMerged(items, sort) {
   return copy;
 }
 
-export function createUnifiedCatalog({ catalog, sources, phisher, yomovies, now = () => Date.now() } = {}) {
-  if (!catalog) throw new Error('createUnifiedCatalog requires a catalogue');
+export function createUnifiedCatalog({ sources, phisher, yomovies, now = () => Date.now() } = {}) {
   if (!sources) throw new Error('createUnifiedCatalog requires the NetMirror source adapter');
   if (!phisher) throw new Error('createUnifiedCatalog requires the Phisher source adapter');
 
@@ -175,13 +162,6 @@ export function createUnifiedCatalog({ catalog, sources, phisher, yomovies, now 
   const searchPools = new Map();
   const searchPending = new Map();
 
-  function archiveHomeSection() {
-    const items = catalog.movies
-      .map((m) => archiveSummary(catalog, m, 1))
-      .sort((a, b) => (b.downloads || 0) - (a.downloads || 0) || a.title.localeCompare(b.title));
-    return { key: 'archive', label: 'Internet Archive', source: 'archive', items };
-  }
-
   async function buildHomeSections() {
     const [nmSettled, phValue, ymValue] = await Promise.all([
       Promise.allSettled(otts.map((ott) => sources.home({ ott, limit: HOME_PER_SOURCE }))),
@@ -195,7 +175,7 @@ export function createUnifiedCatalog({ catalog, sources, phisher, yomovies, now 
         : Promise.resolve(null),
     ]);
 
-    const sections = [archiveHomeSection()];
+    const sections = [];
 
     nmSettled.forEach((res, i) => {
       if (res.status !== 'fulfilled' || !res.value || !Array.isArray(res.value.items)) return;
@@ -256,11 +236,6 @@ export function createUnifiedCatalog({ catalog, sources, phisher, yomovies, now 
   }
 
   async function buildSearchSections(q) {
-    const archive = catalog.all({ q });
-    const archiveItems = archive.entries
-      .map(({ movie, score }) => archiveSummary(catalog, movie, score))
-      .sort((a, b) => b._score - a._score || compareRating(a, b));
-
     const [nmSettled, phSettled, ymSettled] = await Promise.all([
       Promise.allSettled(otts.map((ott) => sources.search({ q, ott, limit: SEARCH_PER_SOURCE }))),
       Promise.allSettled(
@@ -274,9 +249,6 @@ export function createUnifiedCatalog({ catalog, sources, phisher, yomovies, now 
     ]);
 
     const sections = [];
-    if (archiveItems.length) {
-      sections.push({ key: 'archive', label: 'Internet Archive', source: 'archive', items: archiveItems });
-    }
 
     nmSettled.forEach((res, i) => {
       if (res.status !== 'fulfilled' || !res.value || !Array.isArray(res.value.items)) return;
@@ -409,7 +381,7 @@ export function createUnifiedCatalog({ catalog, sources, phisher, yomovies, now 
         key: section.key,
         label: section.label,
         source: section.source,
-        live: section.source !== 'archive',
+        live: true,
         count: section.items.length,
       })),
     };

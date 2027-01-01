@@ -15,14 +15,6 @@ const port = envNumber('PORT', 4321);
 const host = process.env.HOST || '0.0.0.0';
 
 const { server } = createApp({
-  // XSTREAMONE_CATALOG is canonical; earlier brand names are honoured for older deployments.
-  catalogPath:
-    process.env.XSTREAMONE_CATALOG ||
-    process.env.ORVESSA_CATALOG ||
-    process.env.KUVIO_CATALOG ||
-    process.env.REELHAVEN_CATALOG ||
-    process.env.BESTO_CATALOG ||
-    resolve(ROOT, 'server/data/catalog.json'),
   publicDir: resolve(ROOT, 'public'),
   rateLimits: {
     api: envNumber('API_RATE_LIMIT', 900),

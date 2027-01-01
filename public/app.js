@@ -264,26 +264,26 @@ function cardHtml(movie, opts = {}) {
   const saved = isSavedId(m.id);
   const pct = opts.progress ?? progressPct(m.id);
   const title = esc(m.title);
+  const label = `${m.title}${m.year ? ` (${m.year})` : ''}`;
+  const quality = m.quality || (m.sources && m.sources[0] && m.sources[0].label) || 'HD';
+  const qualityTag = /^(?:4k|2160|1080|720|480|web|blu|hd)/i.test(String(quality)) ? String(quality).toUpperCase() : 'HD';
   const metaBits = [];
   if (m.year) metaBits.push(esc(String(m.year)));
   if (m.genres && m.genres[0]) metaBits.push(esc(m.genres[0]));
   if (m.runtime) metaBits.push(fmtRuntime(m.runtime));
-  const label = `${m.title}${m.year ? ` (${m.year})` : ''}`;
   return `<article class="card${opts.rank ? ' card-ranked' : ''}" data-movie="${id}">
     <div class="card-poster">
-      <img class="card-img" src="${esc(posterUrl(m.id))}" alt="${title} artwork" loading="lazy" decoding="async" width="600" height="338">
-      <div class="card-shade"></div>
-      <div class="card-top">
-        ${m.rating ? `<span class="card-rating">${icon('star')} ${Number(m.rating).toFixed(1)}</span>` : '<span></span>'}
-        <button type="button" class="card-save${saved ? ' saved' : ''}" data-save="${id}" aria-pressed="${saved}" aria-label="${esc(saved ? `Remove ${label} from My List` : `Add ${label} to My List`)}" title="${saved ? 'In My List' : 'Add to My List'}">${icon(saved ? 'bookmark-fill' : 'bookmark')}</button>
-      </div>
+      <img class="card-img" src="${esc(posterUrl(m.id))}" alt="${title} artwork" loading="lazy" decoding="async" width="600" height="900">
+      ${m.rating ? `<span class="card-rating">${icon('star')} ${Number(m.rating).toFixed(1)}</span>` : ''}
+      <button type="button" class="card-save${saved ? ' saved' : ''}" data-save="${id}" aria-pressed="${saved}" aria-label="${esc(saved ? `Remove ${label} from My List` : `Add ${label} to My List`)}" title="${saved ? 'In My List' : 'Add to My List'}">${icon(saved ? 'bookmark-fill' : 'bookmark')}</button>
+      <span class="card-quality">${esc(qualityTag)}</span>
       <a class="card-link" href="/movie/${eid}" data-link aria-label="${esc(`${label} — details`)}"></a>
       <a class="card-play" href="/watch/${eid}" data-link aria-label="${esc(`Play ${label}`)}" title="Play now">${icon('play')}</a>
-      <div class="card-body">
-        <h3 class="card-title">${title}</h3>
-        <div class="card-meta">${metaBits.join(' <span class="sep">·</span> ')}</div>
-      </div>
       ${pct > 0 ? `<div class="card-progress" title="${pct}% watched"><span style="width:${pct}%"></span></div>` : ''}
+    </div>
+    <div class="card-info">
+      <h3 class="card-title"><a href="/movie/${eid}" data-link>${title}</a></h3>
+      <div class="card-meta">${metaBits.join(' <span class="sep">·</span> ')}</div>
     </div>
   </article>`;
 }
@@ -299,19 +299,15 @@ function railSectionHtml({ id, kicker, title, subtitle, href = null, linkLabel =
   return `<section class="home-section${ranked ? ' row-ranked' : ''}" aria-labelledby="${id}-title">
     <div class="section-head">
       <div class="section-head-left">
-        <div class="section-kicker">${esc(kicker)}</div>
         <h2 class="section-title" id="${id}-title">${esc(title)}</h2>
-        ${subtitle ? `<p class="section-sub">${esc(subtitle)}</p>` : ''}
+        ${kicker ? `<span class="section-kicker">${esc(kicker)}</span>` : ''}
       </div>
       <div class="section-tools">
+        ${subtitle ? `<span class="section-sub">${esc(subtitle)}</span>` : ''}
         ${href ? `<a class="section-link" href="${href}" data-link>${esc(linkLabel)} ${icon('chevron-right')}</a>` : ''}
       </div>
     </div>
-    <div class="rail-wrap">
-      <button type="button" class="rail-btn rail-prev" data-rail-scroll="-1" data-rail-target="${id}" aria-label="Scroll ${esc(title)} left">${icon('chevron-left')}</button>
-      <div class="rail${ranked ? ' rail-ranked' : ''}" id="${id}">${cards}</div>
-      <button type="button" class="rail-btn rail-next" data-rail-scroll="1" data-rail-target="${id}" aria-label="Scroll ${esc(title)} right">${icon('chevron-right')}</button>
-    </div>
+    <div class="rail${ranked ? ' rail-ranked' : ''}" id="${id}">${cards}</div>
   </section>`;
 }
 
@@ -320,12 +316,12 @@ function railSectionHtml({ id, kicker, title, subtitle, href = null, linkLabel =
    ========================================================================== */
 
 async function renderHome(seq) {
-  setTitle('XstreamOne — One theatre for every source');
+  setTitle('XstreamOne — Watch Movies & Series Online');
   app.innerHTML = `<div class="home-skeleton">
     <div class="sk sk-hero"></div>
-    <div class="sk-line-row"><div class="sk sk-line" style="width:180px;height:22px"></div></div>
+    <div class="sk-line-row"><div class="sk sk-line" style="width:220px;height:30px"></div></div>
     <div class="sk-cards">${'<div class="sk sk-card"></div>'.repeat(5)}</div>
-    <div class="sk-line-row"><div class="sk sk-line" style="width:150px;height:22px"></div></div>
+    <div class="sk-line-row"><div class="sk sk-line" style="width:180px;height:30px"></div></div>
     <div class="sk-cards">${'<div class="sk sk-card"></div>'.repeat(5)}</div>
   </div>`;
 
@@ -334,8 +330,8 @@ async function renderHome(seq) {
   let meta;
   try {
     [popular, newest, meta] = await Promise.all([
-      apiGet('/catalog?sort=popular&limit=24'),
-      apiGet('/catalog?sort=newest&limit=18'),
+      apiGet('/catalog?sort=popular&limit=30'),
+      apiGet('/catalog?sort=newest&limit=20'),
       apiGet('/catalog/meta'),
     ]);
   } catch {
@@ -350,8 +346,8 @@ async function renderHome(seq) {
   cacheMovies(popularItems);
   cacheMovies(newestItems);
 
-  const featured = popularItems.slice(0, 6);
   const genres = Array.isArray(meta.genres) ? meta.genres : [];
+  const sourceCount = Array.isArray(meta.sources) ? meta.sources.length : 0;
 
   const progressList = Object.values(getProgressMap())
     .filter((p) => p && p.summary && p.summary.id && p.currentTime > 5 && (!p.duration || p.currentTime < p.duration - 15))
@@ -361,9 +357,7 @@ async function renderHome(seq) {
   const continueRail = progressList.length
     ? railSectionHtml({
         id: 'rail-continue',
-        kicker: 'Pick up where you left off',
         title: 'Continue Watching',
-        subtitle: 'Your progress stays on this device',
         items: progressList.map((p) => p.summary),
         progressOverride: (m) => {
           const p = progressList.find((x) => x.summary.id === m.id);
@@ -374,38 +368,37 @@ async function renderHome(seq) {
       })
     : '';
 
+  const intro = `<section class="ym-intro" aria-label="About XstreamOne">
+      <h1 class="ym-intro-title">XstreamOne 2026 | Watch Movies, Series &amp; Anime Online</h1>
+      <p class="ym-intro-text"><strong>XstreamOne</strong> is a free place to watch and stream the latest <strong>Hollywood, Bollywood, South Indian and dual-audio</strong> movies plus web series — in <strong>480p, 720p, 1080p and 4K</strong> and in one unified catalogue. Every title lists its language, quality and runtime up front, with same-day updates. No sign-up, no account, no ads. Browse ${sourceCount || 'every'} connected source${sourceCount === 1 ? '' : 's'} in one search.</p>
+    </section>`;
+
   const genreStrip = genres.length
     ? `<section class="home-section genre-strip" aria-label="Browse by genre">
+        <div class="section-head"><div class="section-head-left"><h2 class="section-title">Browse by Genre</h2></div></div>
         <div class="chips-scroll">
-          <span class="genre-strip-label">Browse by genre</span>
-          ${genres.slice(0, 18).map((g) => `<a class="chip" href="/movies?genre=${encodeURIComponent(g.name)}" data-link>${esc(g.name)} <span>${g.count}</span></a>`).join('')}
+          ${genres.slice(0, 18).map((g) => `<a class="chip" href="/movies?genre=${encodeURIComponent(g.name)}" data-link>${esc(g.name)}</a>`).join('')}
         </div>
       </section>`
     : '';
 
-  const sourceCount = Array.isArray(meta.sources) ? meta.sources.length : 0;
-
   const allRail = popularItems.length
     ? railSectionHtml({
         id: 'rail-all',
-        kicker: 'Every source, one feed',
-        title: 'All Titles',
-        subtitle: `Films, series and anime mixed from ${sourceCount || 'every'} source${sourceCount === 1 ? '' : 's'} — Internet Archive, NetMirror, YoMovies, AniPm and YTS`,
-        href: '/movies',
-        linkLabel: 'Browse all',
+        title: 'Trending Now',
         items: popularItems,
+        href: '/movies',
+        linkLabel: 'View All',
       })
     : '';
 
   const newestRail = newestItems.length
     ? railSectionHtml({
         id: 'rail-newest',
-        kicker: 'Fresh in the catalogue',
-        title: 'Newest Releases',
-        subtitle: 'The latest additions from across every connected source',
-        href: '/movies?sort=newest',
-        linkLabel: 'See newest',
+        title: 'Latest Releases',
         items: newestItems,
+        href: '/movies?sort=newest',
+        linkLabel: 'View All',
       })
     : '';
 
@@ -418,9 +411,9 @@ async function renderHome(seq) {
       </div></div>`
     : '';
 
-  app.innerHTML = featured.length
-    ? `${heroSectionHtml()}
-      <div class="home-body">
+  app.innerHTML = (popularItems.length || newestItems.length)
+    ? `<div class="home-body ym-home">
+        ${intro}
         ${continueRail}
         ${genreStrip}
         ${allRail}
@@ -429,7 +422,6 @@ async function renderHome(seq) {
     : emptyState;
 
   updateWatchlistBadge();
-  if (featured.length) initHero(featured);
 }
 
 function heroSectionHtml() {
@@ -700,10 +692,10 @@ async function renderBrowse(seq) {
     const d = (cur.get('decade') || '').replace(/s$/i, '');
     const y = cur.get('year') || '';
     let title = 'Browse everything';
-    let sub = 'Films, series and anime from the Internet Archive, NetMirror, YoMovies, AniPm and YTS — one catalogue, one search.';
+    let sub = 'Films, series and anime from NetMirror, YoMovies, AniPm and YTS — one catalogue, one search.';
     if (q) {
       title = `Results for “${q}”`;
-      sub = 'Searching the Internet Archive, NetMirror, YoMovies, AniPm and YTS together.';
+      sub = 'Searching NetMirror, YoMovies, AniPm and YTS together.';
     } else if (g) {
       title = `${g} titles`;
       sub = `Every ${g} title across every connected source, ready to stream.`;
@@ -918,7 +910,7 @@ function factsHtml(movie) {
     ['Rating', movie.rating ? `${Number(movie.rating).toFixed(1)} / 5${movie.downloads ? ` · ${fmtCount(movie.downloads)} views` : ''}` : 'Unrated'],
     ['Video', sources.length ? esc(sources.slice(0, 6).map((s) => s.label).join(' · ') + (sources.length > 6 ? ` +${sources.length - 6} more` : '')) : '—'],
     ['Subtitles', subLangs.length ? esc(subLangs.join(', ')) : 'None'],
-    ['Licence', lic.url ? `<a href="${esc(lic.url)}" target="_blank" rel="noopener">${esc(lic.name || 'View licence')} ${icon('external')}</a>` : esc(lic.name || 'Public Domain')],
+    ['Licence', lic.url ? `<a href="${esc(lic.url)}" target="_blank" rel="noopener">${esc(lic.name || 'View licence')} ${icon('external')}</a>` : esc(lic.name || 'Streaming source')],
     ['Added', movie.added ? fmtDate(movie.added) : '—'],
   ];
   return rows.map(([label, value]) => `<div class="fact"><span class="fact-label">${label}</span><span class="fact-value">${value}</span></div>`).join('');
@@ -955,6 +947,7 @@ async function hydrateRelated(seq, movie) {
   if (seq !== routeSeq) return;
   const more = app.querySelector('.detail-more');
   const upnext = app.querySelector('.upnext-list');
+  const recent = app.querySelector('.detail-recent');
   if (!items.length) {
     if (upnext) upnext.innerHTML = `<p class="upnext-sub">No recommendations for this film yet — <a href="/movies" data-link>explore the full catalogue</a>.</p>`;
     return;
@@ -973,6 +966,18 @@ async function hydrateRelated(seq, movie) {
     });
   }
   if (upnext) upnext.innerHTML = items.map(upnextItemHtml).join('');
+  if (recent) recent.innerHTML = items.slice(0, 8).map((r) => `<a class="recent-item" href="/movie/${encodeURIComponent(r.id)}" data-link>
+    <span class="recent-thumb"><img src="${esc(posterUrl(r.id))}" alt="" loading="lazy" width="600" height="900"></span>
+    <span class="recent-text"><span class="recent-name">${esc(r.title)}${r.year ? ` (${r.year})` : ''}</span><span class="recent-meta">${esc([(r.genres || [])[0], r.year].filter(Boolean).join(' · '))}</span></span>
+  </a>`).join('');
+}
+
+function recentItemHtml(r) {
+  const meta = [r.year, (r.genres || [])[0]].filter(Boolean).join(' · ');
+  return `<a class="recent-item" href="/movie/${encodeURIComponent(r.id)}" data-link>
+    <span class="recent-thumb"><img src="${esc(posterUrl(r.id))}" alt="" loading="lazy" width="600" height="900"></span>
+    <span class="recent-text"><span class="recent-name">${esc(r.title)}${r.year ? ` (${r.year})` : ''}</span><span class="recent-meta">${esc(meta)}</span></span>
+  </a>`;
 }
 
 async function renderDetail(seq, id) {
@@ -1006,67 +1011,86 @@ async function renderDetail(seq, id) {
   const sources = movie.sources || [];
   const genres = (movie.genres || [])
     .map((g) => `<a href="/movies?genre=${encodeURIComponent(g)}" data-link>${esc(g)}</a>`)
-    .join('');
+    .join(' · ');
+  const shareUrl = encodeURIComponent(typeof location !== 'undefined' ? location.href : '');
+  const shareTitle = encodeURIComponent(movie.title || 'XstreamOne');
+  const infoRows = [
+    ['Director', movie.director ? esc(movie.director) : 'Unknown'],
+    ['Year', movie.year ? String(movie.year) : '—'],
+    ['Runtime', fmtRuntime(movie.runtime)],
+    ['Rating', movie.rating ? `${Number(movie.rating).toFixed(1)} / 5` : 'Unrated'],
+    ['Quality', sources.length ? esc([...new Set(sources.slice(0, 8).map((s) => s.label))].join(' · ')) : 'HD'],
+    ['Genre', genres || '—'],
+    ['Language', Array.isArray(movie.languages) && movie.languages.length ? esc(movie.languages.join(', ')) : 'Original'],
+  ];
 
-  app.innerHTML = `<div class="detail-page">
-    <section class="detail-hero">
-      <div class="detail-bg" style="background-image:url('${esc(posterUrl(movie.id))}')"></div>
-      <div class="detail-hero-inner">
-        <a class="breadcrumb" href="/movies" data-link>${icon('arrow-left')} All movies</a>
-        <div class="detail-hero-grid">
-          <div class="detail-main">
-            <div class="detail-genres">${genres}</div>
-            <h1 class="detail-title">${esc(movie.title)}</h1>
-            <div class="detail-meta">
-              ${movie.rating ? `<span class="rating-badge">${icon('star')} ${Number(movie.rating).toFixed(1)}</span>` : ''}
-              ${movie.year ? `<span>${movie.year}</span>` : ''}
-              <span>${fmtRuntime(movie.runtime)}</span>
-              <span class="quality-pill">HD</span>
-              ${lic.name ? `<span class="pill">${esc(lic.name)}</span>` : ''}
-              ${movie.director ? `<span class="dot"></span><span>Directed by ${esc(movie.director)}</span>` : ''}
-            </div>
-            <div class="detail-actions">
-              <a class="btn btn-play btn-lg" href="/watch/${eid}" data-link>${icon('play')} ${resumeAt ? `Resume · ${fmtClock(resumeAt)}` : 'Play'}</a>
-              <button type="button" class="btn btn-ghost btn-lg${saved ? ' active' : ''}" data-save="${esc(movie.id)}" aria-pressed="${saved}">${icon(saved ? 'bookmark-fill' : 'bookmark')}<span data-save-label>${saved ? 'In My List' : 'My List'}</span></button>
-              <button type="button" class="btn btn-ghost btn-lg" data-share>${icon('share')}<span>Share</span></button>
-              ${movie.sourceUrl ? `<a class="btn btn-ghost btn-lg" href="${esc(movie.sourceUrl)}" target="_blank" rel="noopener">${icon('external')}<span>Source page</span></a>` : ''}
-            </div>
-            <p class="detail-synopsis">${esc(movie.synopsis || 'No synopsis is available for this film yet.')}</p>
-            <div class="detail-chips">
-              ${sources.slice(0, 16).map((s) => `<span class="pill">${esc(s.label)}${s.size ? ` · ${fmtSize(s.size)}` : ''}</span>`).join('')}
-              ${sources.length > 16 ? `<span class="pill">+${sources.length - 16} more in the player</span>` : ''}
-              ${movie.hasSubtitles ? `<span class="pill accent">${icon('cc')} Subtitles</span>` : ''}
-            </div>
+  app.innerHTML = `<div class="detail-page ym-detail">
+    <div class="ym-detail-grid">
+      <div class="detail-main-col">
+        <nav class="ym-breadcrumb" aria-label="Breadcrumb">
+          <a href="/" data-link>Home</a><span class="sep">&rsaquo;</span>
+          <a href="/movies" data-link>Movies</a><span class="sep">&rsaquo;</span>
+          <span class="current">${esc(movie.title)}</span>
+        </nav>
+        <h1 class="ym-detail-title">${esc(movie.title)}${movie.year ? ` (${movie.year})` : ''}${sources[0] && sources[0].label ? ` ${esc(sources[0].label)}` : ''}</h1>
+        <div class="ym-share-row">
+          <span class="ym-share-label">Share:</span>
+          <a class="ym-share-btn wa" href="https://wa.me/?text=${shareTitle}%20${shareUrl}" target="_blank" rel="noopener">WhatsApp</a>
+          <a class="ym-share-btn tg" href="https://t.me/share/url?url=${shareUrl}&text=${shareTitle}" target="_blank" rel="noopener">Telegram</a>
+          <a class="ym-share-btn fb" href="https://www.facebook.com/sharer/sharer.php?u=${shareUrl}" target="_blank" rel="noopener">Facebook</a>
+          <a class="ym-share-btn x" href="https://twitter.com/intent/tweet?url=${shareUrl}&text=${shareTitle}" target="_blank" rel="noopener">X</a>
+          <button type="button" class="ym-share-btn copy" data-share>Copy link</button>
+        </div>
+        <div class="ym-intro-box">
+          <p><strong>${esc(movie.title)}${movie.year ? ` (${movie.year})` : ''}</strong> ${esc(movie.synopsis || 'Full title available to stream now.')}</p>
+          <p class="ym-intro-meta">${[movie.year, movie.runtime ? fmtRuntime(movie.runtime) : '', sources.length ? `${sources.length} source${sources.length === 1 ? '' : 's'}` : '', movie.rating ? `${Number(movie.rating).toFixed(1)}/5` : ''].filter(Boolean).map(esc).join(' · ')}</p>
+        </div>
+        <div class="ym-poster-wrap">
+          <div class="ym-poster-frame">
+            <img src="${esc(posterUrl(movie.id))}" alt="${esc(movie.title)} poster" width="600" height="900">
           </div>
-          <aside class="detail-art" aria-hidden="true">
-            <div class="detail-art-frame">
-              <img src="${esc(posterUrl(movie.id))}" alt="" width="600" height="338">
-              <div class="detail-art-shade"></div>
-              <span class="hero-card-stamp">Featured</span>
-              <div class="detail-art-title">${esc(movie.title)}</div>
-            </div>
-            <div class="detail-art-caption"><span>${esc(lic.name || 'Public Domain')}</span><span>${movie.year || ''}</span></div>
-          </aside>
+        </div>
+        <section class="ym-watch-section" aria-label="Play">
+          <h2 class="ym-bar-title">Watch Links</h2>
+          <div class="ym-watch-actions">
+            <a class="btn btn-play btn-lg" href="/watch/${eid}" data-link>${icon('play')} ${resumeAt ? `Resume · ${fmtClock(resumeAt)}` : 'Watch Now'}</a>
+            <button type="button" class="btn btn-ghost btn-lg${saved ? ' active' : ''}" data-save="${esc(movie.id)}" aria-pressed="${saved}">${icon(saved ? 'bookmark-fill' : 'bookmark')}<span data-save-label>${saved ? 'In My List' : 'My List'}</span></button>
+            ${movie.sourceUrl ? `<a class="btn btn-ghost btn-lg" href="${esc(movie.sourceUrl)}" target="_blank" rel="noopener">${icon('external')}<span>Source page</span></a>` : ''}
+          </div>
+          <div class="ym-quality-list">
+            ${sources.slice(0, 16).map((s, i) => `<a class="ym-quality-card" href="/watch/${eid}${s.episodeId ? `?ep=${encodeURIComponent(s.episodeId)}` : ''}" data-link>
+              <span class="ym-quality-badge">${esc(s.label || `Source ${i + 1}`)}</span>
+              <span class="ym-quality-meta">${s.height ? `${s.height}p` : 'Auto'}${s.size ? ` · ${fmtSize(s.size)}` : ''}</span>
+              <span class="ym-quality-go">Play ${icon('chevron-right')}</span>
+            </a>`).join('')}
+            ${!sources.length ? '<p class="ym-muted">No playable sources found for this title yet.</p>' : ''}
+          </div>
+        </section>
+        <section class="ym-info-section" aria-label="Details">
+          <h2 class="ym-bar-title">Movie Details</h2>
+          <div class="ym-info-table">
+            ${infoRows.map(([k, v]) => `<div class="ym-info-row"><span class="ym-info-k">${k}</span><span class="ym-info-v">${v}</span></div>`).join('')}
+          </div>
+        </section>
+        <section class="ym-synopsis-section" aria-label="Synopsis">
+          <h2 class="ym-bar-title">Synopsis</h2>
+          <p class="ym-synopsis">${esc(movie.synopsis || 'No synopsis is available for this film yet.')}</p>
+        </section>
+        <div class="detail-more">
+          ${movie.related && movie.related.length
+            ? railSectionHtml({
+                id: 'rail-related',
+                title: 'You May Also Like',
+                items: movie.related,
+              })
+            : ''}
         </div>
       </div>
-    </section>
-    <div class="detail-body">
-      <div class="detail-more">
-        ${movie.related && movie.related.length
-          ? railSectionHtml({
-              id: 'rail-related',
-              kicker: 'Keep watching',
-              title: 'More Like This',
-              subtitle: `Because you looked at ${movie.title}`,
-              href: (movie.genres || [])[0] ? `/movies?genre=${encodeURIComponent(movie.genres[0])}` : '/movies',
-              linkLabel: 'Explore All',
-              items: movie.related,
-            })
-          : ''}
-      </div>
-      <aside class="detail-about" aria-label="About this film">
-        <h2>About <span>${esc(movie.title)}</span></h2>
-        <div class="facts">${factsHtml(movie)}</div>
+      <aside class="ym-sidebar" aria-label="Recent posts">
+        <h2 class="ym-bar-title">Recent Posts</h2>
+        <div class="detail-recent">
+          ${related.length ? related.slice(0, 8).map(recentItemHtml).join('') : '<p class="ym-muted">Loading related titles…</p>'}
+        </div>
       </aside>
     </div>
   </div>`;
@@ -1188,7 +1212,7 @@ async function renderWatch(seq, id) {
         <p class="watch-synopsis">${esc(movie.synopsis || '')}</p>
         <div class="facts">
           <div class="fact"><span class="fact-label">Director</span><span class="fact-value">${movie.director ? esc(movie.director) : 'Unknown'}</span></div>
-          <div class="fact"><span class="fact-label">Licence</span><span class="fact-value">${lic.url ? `<a href="${esc(lic.url)}" target="_blank" rel="noopener">${esc(lic.name || 'View licence')} ${icon('external')}</a>` : esc(lic.name || 'Public Domain')}</span></div>
+          <div class="fact"><span class="fact-label">Licence</span><span class="fact-value">${lic.url ? `<a href="${esc(lic.url)}" target="_blank" rel="noopener">${esc(lic.name || 'View licence')} ${icon('external')}</a>` : esc(lic.name || 'Streaming source')}</span></div>
           <div class="fact"><span class="fact-label">Video sources</span><span class="fact-value">${(movie.sources || []).slice(0, 6).map((s) => esc(s.label)).join(' · ') || '—'}${(movie.sources || []).length > 6 ? ` +${(movie.sources || []).length - 6} more` : ''}</span></div>
           <div class="fact"><span class="fact-label">Subtitles</span><span class="fact-value">${subLangs.length ? esc(subLangs.join(', ')) : 'None'}</span></div>
         </div>

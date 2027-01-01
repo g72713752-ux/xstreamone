@@ -1,14 +1,13 @@
 {
   "name": "xstreamone",
   "version": "1.0.0",
-  "description": "XstreamOne — open cinema, beautifully streamed. A zero-dependency movie discovery & streaming app with a public-domain film catalogue and custom in-app player.",
+  "description": "XstreamOne \u2014 one theatre for every source. Zero-dependency streaming app merging NetMirror, YoMovies, AniPm and YTS in one unified catalogue with a custom in-app player.",
   "type": "module",
   "private": true,
   "scripts": {
     "start": "node server/index.mjs",
     "start:daemon": "bash scripts/serve-daemon.sh",
     "dev": "node --watch server/index.mjs",
-    "build:catalog": "node scripts/build-catalog.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "engines": {
@@ -27,12 +26,11 @@
   "keywords": [
     "movies",
     "streaming",
-    "public-domain",
-    "creative-commons",
-    "internet-archive",
     "video-player",
     "zero-dependencies",
     "same-origin",
-    "rate-limiting"
+    "rate-limiting",
+    "netmirror",
+    "yomovies"
   ]
 }

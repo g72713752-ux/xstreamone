@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b0b0f">
-  <meta name="description" content="XstreamOne — one theatre for every source. Browse, search and stream public-domain films, NetMirror movies and series, AniPm anime and YTS titles in one unified catalogue.">
-  <meta property="og:title" content="XstreamOne — One theatre for every source">
-  <meta property="og:description" content="Films, series and anime from the Internet Archive, NetMirror, YoMovies, AniPm and YTS — merged into one catalogue with a custom in-app player.">
+  <meta name="theme-color" content="#0d0f1e">
+  <meta name="description" content="XstreamOne — Watch the latest Hollywood, Bollywood, South Indian and dual-audio movies, web series and anime in one place. Free, no sign-up, 480p to 4K.">
+  <meta property="og:title" content="XstreamOne — Watch Movies & Series Online">
+  <meta property="og:description" content="Watch the latest movies, web series and anime in 480p, 720p, 1080p and 4K — one catalogue, one search, every source.">
   <meta property="og:type" content="website">
-  <title>XstreamOne — One theatre for every source</title>
+  <title>XstreamOne — Watch Movies & Series Online</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="/fonts/Anton-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/Inter-var.woff2" as="font" type="font/woff2" crossorigin>
@@ -61,22 +61,15 @@
     <div class="header-inner">
       <a class="brand" href="/" data-link aria-label="XstreamOne — home">
         <span class="brand-word">Xstream<em>One</em></span>
+        <span class="brand-tag">Watch Full Movies Online</span>
       </a>
-
-      <nav class="main-nav" aria-label="Primary">
-        <a href="/" data-link data-nav="home">Home</a>
-        <a href="/movies" data-link data-nav="movies">Movies</a>
-        <a href="/movies?sort=newest" data-link data-nav="new">New &amp; Popular</a>
-        <a href="/sources" data-link data-nav="sources">Sources</a>
-        <a href="/watchlist" data-link data-nav="watchlist">My List <span class="nav-badge" id="nav-watchlist-count" hidden></span></a>
-      </nav>
 
       <div class="header-right">
         <form class="header-search" id="header-search" role="search" autocomplete="off">
+          <input id="header-search-input" type="search" name="q" placeholder="Search.." aria-label="Search films" enterkeyhint="search">
           <button type="button" class="hs-toggle" id="header-search-toggle" aria-label="Search films" aria-expanded="false" title="Search (/)">
             <svg class="icon"><use href="#i-search"></use></svg>
           </button>
-          <input id="header-search-input" type="search" name="q" placeholder="Titles, genres, directors…" aria-label="Search films" enterkeyhint="search">
           <button type="button" class="hs-close" id="header-search-close" aria-label="Close search" tabindex="-1">
             <svg class="icon"><use href="#i-x"></use></svg>
           </button>
@@ -100,6 +93,19 @@
         </div>
       </div>
     </div>
+
+    <nav class="main-nav" aria-label="Primary">
+      <a href="/" data-link data-nav="home">Home</a>
+      <a href="/movies" data-link data-nav="movies">Movies</a>
+      <a href="/movies?sort=newest" data-link data-nav="new">New &amp; Popular</a>
+      <a href="/movies?genre=Action" data-link>Action</a>
+      <a href="/movies?genre=Animation" data-link>Animation</a>
+      <a href="/movies?genre=Sci-Fi" data-link>Sci-Fi</a>
+      <a href="/movies?genre=Horror" data-link>Horror</a>
+      <a href="/movies?genre=Comedy" data-link>Comedy</a>
+      <a href="/sources" data-link data-nav="sources">Sources</a>
+      <a href="/watchlist" data-link data-nav="watchlist">My List <span class="nav-badge" id="nav-watchlist-count" hidden></span></a>
+    </nav>
   </header>
 
   <main id="app" tabindex="-1"></main>
@@ -110,22 +116,22 @@
         <a class="brand" href="/" data-link aria-label="XstreamOne — home">
           <span class="brand-word">Xstream<em>One</em></span>
         </a>
-        <p>XstreamOne brings the Internet Archive, NetMirror, YoMovies, the Phisher Repo and the Mega Repository together in one catalogue. Browse and search every source in one place; public-domain archive films stream same-origin, NetMirror titles play through the built-in HLS player, YoMovies titles play direct or through the backup player, and AniPm/YTS hand off to their own players and torrent clients.</p>
+        <p>XstreamOne brings films, web series and anime from every connected source together in one catalogue. Browse and search every title in one place — pick a source in the player and watch right here on the page, no account, no torrent client, no ads.</p>
         <div class="footer-badges"><span class="pill">No account</span><span class="pill">No ads</span><span class="pill">No tracking</span></div>
       </div>
       <div class="footer-col">
         <h4>Explore</h4>
         <a href="/movies" data-link>All movies</a>
         <a href="/movies?sort=newest" data-link>New &amp; Popular</a>
-        <a href="/movies?genre=Film%20Noir" data-link>Film Noir</a>
+        <a href="/movies?genre=Action" data-link>Action</a>
         <a href="/movies?genre=Animation" data-link>Animation</a>
         <a href="/movies?genre=Sci-Fi" data-link>Sci-Fi</a>
         <a href="/watchlist" data-link>My List</a>
       </div>
       <div class="footer-col">
         <h4>One catalogue</h4>
-        <span>Internet Archive</span>
         <span>NetMirror — Netflix, Prime &amp; Disney+</span>
+        <span>YoMovies</span>
         <span>AniPm anime &amp; YTS movies</span>
         <span>Zero tracking, zero ads</span>
       </div>

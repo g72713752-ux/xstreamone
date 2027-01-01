@@ -555,7 +555,7 @@ export function initPlayer({ movie, root, addCleanup }) {
   }
 
   function isExternalSource(s) {
-    return Boolean(s && (s.playMode === 'embed' || s.playMode === 'external' || s.playMode === 'magnet'));
+    return Boolean(s && s.playMode === 'embed');
   }
 
   function ensureIframeLayer() {
@@ -655,10 +655,9 @@ export function initPlayer({ movie, root, addCleanup }) {
     return el;
   }
 
-  // External sources (AniPm embed sessions, YTS magnet links) cannot play in
-  // the <video> element: the provider embed forbids iframing and torrents are
-  // handed to the OS. The player resolves the source route to a URL and hands
-  // it to a new tab / torrent client.
+  // External sources (AniPm embed sessions) cannot play in the <video> element:
+  // the provider embed forbids iframing, so the player resolves the source
+  // route to a URL and opens it in a new tab.
   function openExternal() {
     if (!externalUrl) return;
     const a = document.createElement('a');
@@ -727,11 +726,6 @@ export function initPlayer({ movie, root, addCleanup }) {
         msg.textContent = 'This provider plays in its own secure player. Open it in a new tab to start watching.';
         openLink.innerHTML = `${icon('external')} Open player`;
         note.textContent = 'Opens on the provider’s site in a new tab — XstreamOne stays open here.';
-      } else if (kind === 'magnet') {
-        const bits = [data.quality, data.size ? fmtSize(data.size) : ''].filter(Boolean).join(' · ');
-        msg.textContent = `Magnet link ready${bits ? ` — ${bits}` : ''}. Open it in your torrent client to download.`;
-        openLink.innerHTML = `${icon('external')} Open magnet link`;
-        note.textContent = 'Your browser hands magnet links to the torrent client installed on this device.';
       } else {
         msg.textContent = 'This source opens on the provider’s site.';
         openLink.innerHTML = `${icon('external')} Open source`;
@@ -771,7 +765,7 @@ export function initPlayer({ movie, root, addCleanup }) {
     shell.classList.add('has-error');
     paintPlayState();
     const s = sources[sourceIndex];
-    els.errorMsg.textContent = message || `The ${s.label} stream didn’t load — the archive may be briefly unreachable. Retry, or switch to another source.`;
+    els.errorMsg.textContent = message || `The ${s.label} stream didn’t load — the source may be briefly unreachable. Retry, or switch to another source.`;
     els.nextSource.hidden = nextHealthySource() < 0;
     if (!errorNotified) {
       errorNotified = true;
@@ -1009,7 +1003,7 @@ export function initPlayer({ movie, root, addCleanup }) {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: movie.title,
           artist: movie.director || 'XstreamOne',
-          album: 'XstreamOne — public-domain cinema',
+          album: 'XstreamOne — streaming cinema',
           artwork: [{ src: new URL(posterUrl(movie.id), location.origin).href, sizes: '600x900' }],
         });
       }

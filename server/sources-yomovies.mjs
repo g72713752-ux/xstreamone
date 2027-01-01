@@ -13,6 +13,8 @@
 // (HTTP 521), so yomovies2.lat — the domain the live site itself declares
 // "the only official domain" — is the working base; yomovie.casa is a mirror.
 
+import { createImdbMatcher, imdbEmbedUrl, FALLBACK_TTL_MS, FALLBACK_MISS_TTL_MS } from './imdb.mjs';
+
 const YOMOVIES_TIMEOUT_MS = 15000;
 const HOME_TTL_MS = 30 * 60 * 1000;
 const SEARCH_TTL_MS = 10 * 60 * 1000;
@@ -20,10 +22,6 @@ const DETAIL_TTL_MS = 60 * 60 * 1000;
 const STREAM_TTL_MS = 10 * 60 * 1000;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
 const YMDL_BASE = 'https://ymdl.store';
-const IMDB_SUGGEST_BASE = 'https://v2.sg.media-imdb.com/suggestion';
-const EMBED_BASE = 'https://vidsrc.si/embed';
-const FALLBACK_TTL_MS = 12 * 60 * 60 * 1000;
-const FALLBACK_MISS_TTL_MS = 10 * 60 * 1000;
 
 export const YOMOVIES_BASES = ['https://yomovies2.lat', 'https://yomovie.casa'];
 // Requested domains; they stay in the list so they are tried first the day
@@ -89,33 +87,6 @@ function parseDurationMinutes(value) {
   const m = /(\d+)\s*m/i.exec(s);
   const total = (h ? Number(h[1]) * 60 : 0) + (m ? Number(m[1]) : 0);
   return total || 0;
-}
-
-function normalizeTitle(value) {
-  return String(value || '')
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
-function titleMatchScore(queryTitle, candidateTitle) {
-  const q = normalizeTitle(queryTitle);
-  const c = normalizeTitle(candidateTitle);
-  if (!q || !c) return 0;
-  if (q === c) return 100;
-  const qc = q.replace(/\s+/g, '');
-  const cc = c.replace(/\s+/g, '');
-  if (qc === cc) return 96;
-  if (cc.startsWith(qc) || qc.startsWith(cc)) return 84;
-  const qTokens = q.split(' ');
-  const cTokens = new Set(c.split(' '));
-  const common = qTokens.filter((t) => cTokens.has(t)).length;
-  let score = Math.round((common / Math.max(qTokens.length, cTokens.size)) * 70);
-  if (qc.includes(cc) || cc.includes(qc)) score = Math.max(score, 82);
-  return score;
 }
 
 function parseSizeBytes(text) {
@@ -290,7 +261,6 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
   const searchCache = new Map();
   const detailCache = new Map();
   const streamCache = new Map();
-  const imdbCache = new Map();
   const fallbackCache = new Map();
   let activeBase = '';
   let activeBaseAt = 0;
@@ -519,27 +489,62 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
     if (!/^https:\/\/ymdl\.store\//i.test(goUrl)) throw new Error('Unexpected download token host');
 
     let current = goUrl;
-    for (let hop = 0; hop < 5; hop++) {
+    let referer = `${YMDL_BASE}/`;
+    // ymdl.store -> drivenext.store -> dl1.drivenext.cfd HTML page with an
+    // inline fetch('/dl/generate_link.php?token=...') POST that returns signed
+    // JSON. Follow redirects, answer the generate_link handshake, and stop as
+    // soon as the target is a media file without downloading its body.
+    for (let hop = 0; hop < 10; hop++) {
+      // A media URL is the answer itself — never pull the file body while
+      // resolving, only inspect redirects and HTML interstitials.
+      if (/\.(?:mp4|mkv|m3u8)(?:\?|$)/i.test(current)) break;
       const res = await fetchImpl(current, {
         method: 'GET',
-        headers: { 'User-Agent': BROWSER_UA, Referer: `${YMDL_BASE}/`, Accept: '*/*' },
+        headers: { 'User-Agent': BROWSER_UA, Referer: referer, Accept: '*/*' },
         redirect: 'manual',
         signal: AbortSignal.timeout(YOMOVIES_TIMEOUT_MS),
       });
       if (!res) throw new Error('No response from download host');
       const location = res.headers.get('location');
       if (res.status >= 300 && res.status < 400 && location) {
-        // Drain the tiny redirect body before following.
         try { await res.arrayBuffer(); } catch { /* ignore */ }
         const next = new URL(location, current).toString();
         if (!/^https?:\/\//i.test(next)) throw new Error('Invalid redirect target');
+        referer = current;
         current = next;
         continue;
       }
       const type = String(res.headers.get('content-type') || '').toLowerCase();
-      try { await res.arrayBuffer(); } catch { /* ignore */ }
       if (res.ok && (/video\/|octet-stream|mpegurl/i.test(type) || /\.(?:mp4|mkv|m3u8)(?:\?|$)/i.test(current))) {
+        try { await res.arrayBuffer(); } catch { /* ignore */ }
         break;
+      }
+      // HTML interstitial: look for the generate_link POST endpoint.
+      const html = res.ok ? await res.text() : '';
+      const genMatch = /fetch\(['"]([^'"]*generate_link\.php\?token=[A-Za-z0-9._~-]+)['"]/.exec(html);
+      if (genMatch) {
+        const genUrl = new URL(decodeEntities(genMatch[1]), current).toString();
+        if (new URL(genUrl).origin !== new URL(current).origin) throw new Error('Unexpected generate_link host');
+        const post = await fetchImpl(genUrl, {
+          method: 'POST',
+          headers: {
+            'User-Agent': BROWSER_UA,
+            Accept: 'application/json, text/plain, */*',
+            Referer: current,
+            Origin: new URL(current).origin,
+          },
+          signal: AbortSignal.timeout(YOMOVIES_TIMEOUT_MS),
+        });
+        if (!post) throw new Error('No response from generate_link');
+        const postText = await post.text();
+        if (!post.ok) throw new Error(`generate_link returned HTTP ${post.status}`);
+        let data;
+        try { data = JSON.parse(postText); } catch { data = null; }
+        const url = data && typeof data.url === 'string' ? data.url : '';
+        if (!/^https?:\/\//i.test(url)) throw new Error('generate_link returned no URL');
+        referer = current;
+        current = url;
+        continue;
       }
       throw new Error(`Download host returned HTTP ${res.status}`);
     }
@@ -557,54 +562,10 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
   // embeddable fallback player so every catalogue page still has a playable
   // source. Titles with direct MP4 variants keep those first; the fallback is
   // the last item in the source menu and the auto-fallback on player failure.
+  const imdb = createImdbMatcher({ fetchImpl, now });
+
   async function findImdbId({ title, year, kind = 'movie' }) {
-    const clean = normalizeTitle(title);
-    if (!clean) return '';
-    const key = `${kind}:${clean}:${Number(year) || ''}`;
-    const cached = imdbCache.get(key);
-    if (cached && now() - cached.at < FALLBACK_TTL_MS) return cached.value;
-    let value = '';
-    try {
-      const letter = clean.replace(/[^a-z0-9]/g, '').charAt(0) || 'x';
-      const url = `${IMDB_SUGGEST_BASE}/${letter}/${encodeURIComponent(clean)}.json`;
-      const res = await fetchImpl(url, {
-        headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!res || !res.ok) throw new Error(`IMDb suggestions HTTP ${res ? res.status : 'none'}`);
-      const data = await res.json();
-      const wantedSeries = kind === 'series';
-      let bestId = '';
-      let bestScore = 0;
-      for (const row of Array.isArray(data && data.d) ? data.d : []) {
-        const id = String((row && row.id) || '');
-        if (!/^tt\d{5,}$/.test(id)) continue;
-        const qid = String((row && row.qid) || '');
-        const kindBonus = wantedSeries
-          ? (/tvSeries|tvMiniSeries/i.test(qid) ? 4 : 0)
-          : (/movie|tvMovie/i.test(qid) ? 4 : 0);
-        const titleScore = titleMatchScore(clean, row.l);
-        if (titleScore < 55) continue;
-        let yearBonus = 0;
-        const candidateYear = Number.parseInt(String(row.y || ''), 10) || null;
-        if (year && candidateYear) {
-          const diff = Math.abs(Number(year) - candidateYear);
-          if (diff === 0) yearBonus = 18;
-          else if (diff === 1) yearBonus = 6;
-          else if (diff > 2) yearBonus = -28;
-        }
-        const score = titleScore + yearBonus + kindBonus;
-        if (score > bestScore) {
-          bestScore = score;
-          bestId = id;
-        }
-      }
-      if (bestScore >= 70) value = bestId;
-    } catch {
-      value = '';
-    }
-    cacheSet(imdbCache, key, { at: now(), value }, 600);
-    return value;
+    return imdb.find({ title, year, kind });
   }
 
   async function fallbackSource(item) {
@@ -625,7 +586,7 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
           size: 0,
           playMode: 'iframe',
           provider: 'vidsrc',
-          streamUrl: `${EMBED_BASE}/${kind}/${imdbId}`,
+          streamUrl: imdbEmbedUrl(imdbId, { kind }),
         };
       }
     } catch {

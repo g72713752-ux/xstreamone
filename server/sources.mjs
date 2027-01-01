@@ -5,6 +5,8 @@
 // normalises the results into XstreamOne movie objects, so the site can show
 // real movies and shows fetched from the NetMirror repository.
 
+import { createImdbMatcher } from './imdb.mjs';
+
 const NEWTV_DOMAINS = [
   'aHR0cHM6Ly9tb2JpbGVkZXRlY3RzLmNvbQ==',
   'aHR0cHM6Ly9tb2JpbGVkZXRlY3QuYXBw',
@@ -157,6 +159,7 @@ export function createSources(options = {}) {
   // Lightweight poster lookup populated by every normalise pass so poster
   // requests for series do not have to reload every season's episode list.
   const posterLookup = new Map();
+  const imdb = createImdbMatcher({ fetchImpl, now });
 
   function rememberPoster(ott, id, poster, referer, title) {
     const value = String(poster || '').trim();
@@ -776,5 +779,6 @@ export function createSources(options = {}) {
     hlsRemotePlaylist,
     hlsRemoteSegment,
     posterFor,
+    imdbLookup: ({ title, year, kind } = {}) => imdb.find({ title, year, kind }),
   };
 }

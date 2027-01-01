@@ -2,9 +2,9 @@
 //
 // vercel.json rewrites /api, /api/* and every extension-less page route to
 // this function; public/ assets are served straight from Vercel's CDN. The
-// HTML shell and baked catalogue ship inside server/data (includeFiles in
-// vercel.json) so pages always pass through the Function, receive a fresh
-// page token and never leak the shell without one.
+// HTML shell ships inside server/data (includeFiles in vercel.json) so pages
+// always pass through the Function, receive a fresh page token and never leak
+// the shell without one.
 
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,20 +18,13 @@ function envNumber(name, fallback) {
 }
 
 const app = createApp({
-  catalogPath:
-    process.env.XSTREAMONE_CATALOG ||
-    process.env.ORVESSA_CATALOG ||
-    process.env.KUVIO_CATALOG ||
-    process.env.REELHAVEN_CATALOG ||
-    process.env.BESTO_CATALOG ||
-    resolve(ROOT, 'server/data/catalog.json'),
   publicDir: resolve(ROOT, 'public'),
   templatePath: resolve(ROOT, 'server/data/index.html'),
   // Security headers are applied by vercel.json to both the CDN files and the
   // Function, so the handler does not duplicate them.
   securityHeaders: false,
-  // A Function cannot proxy a whole film reliably; redirect streams to the
-  // archive.org CDN (Range requests and seeking work there natively).
+  // A Function cannot proxy a whole film reliably; redirect the YoMovies
+  // stream route to its signed CDN URL (Range requests and seeking work there).
   streamMode: process.env.XSTREAMONE_STREAM_MODE || 'redirect',
   rateLimits: {
     api: envNumber('API_RATE_LIMIT', 900),
