@@ -2701,3 +2701,118 @@ describe('netmirror relay fallback', () => {
     assert.ok(calls.some((u) => u === 'https://r.jina.ai/https://mock-newtv.example/newtv/main.php'));
   });
 });
+
+describe('netmirror client master relay', () => {
+  const enc = (url) => Buffer.from(url, 'utf8').toString('base64url');
+  const MASTER = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",URI="https://s88.nm-cdn30.top/files/82811466/a/0/0.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=1280x720\nhttps://s01.freecdn4.top/files/220884/720p/720p.m3u8?in=x\n';
+  const VARIANT = '#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\n2560_000.jpg\n';
+  const VARIANT_URL = 'https://s01.freecdn4.top/files/220884/720p/720p.m3u8?in=x';
+  const AUDIO_URL = 'https://s88.nm-cdn30.top/files/82811466/a/0/0.m3u8';
+  const SEG_URL = 'https://s01.freecdn4.top/files/220884/720p/2560_000.jpg';
+  const VTT_URL = 'https://subscdn.top/subs/82811466/en.vtt';
+  const TS = Uint8Array.from([0x47, 0x40, 0x11, 0x10, 0x00, 0x42, 0xf0, 0x25]);
+
+  function relayMock(input) {
+    const url = String(input && input.url ? input.url : input);
+    if (url.endsWith('/checknewtv.php')) {
+      return Promise.resolve(new Response(JSON.stringify({ token_hash: Buffer.from('https://mock-newtv.example').toString('base64') }), { status: 200 }));
+    }
+    if (url.startsWith('https://mock-newtv.example/newtv/player.php?id=82811466')) {
+      return Promise.resolve(new Response(JSON.stringify({
+        video_link: 'https://tv.imgcdn.kim/newtv/hls/nf/82811466.m3u8',
+        referer: 'https://net90.cc',
+        title: 'Mock HLS',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    }
+    if (url === 'https://tv.imgcdn.kim/newtv/hls/nf/82811466.m3u8') {
+      return Promise.resolve(new Response(MASTER, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+    }
+    if (url === VARIANT_URL) {
+      return Promise.resolve(new Response(VARIANT, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+    }
+    if (url === AUDIO_URL) {
+      return Promise.resolve(new Response('#EXTM3U\n#EXTINF:5.0,\n1376_000.js\n', { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+    }
+    if (url === 'https://subscdn.top/subs/82811466/en.m3u8') {
+      return Promise.resolve(new Response('#EXTM3U\n#EXTINF:99999.0,\nen.vtt\n', { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+    }
+    if (url === SEG_URL) {
+      return Promise.resolve(new Response(TS, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }));
+    }
+    if (url === VTT_URL) {
+      return Promise.resolve(new Response('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n', { status: 200, headers: { 'Content-Type': 'text/vtt' } }));
+    }
+    return Promise.resolve(new Response('not found', { status: 404 }));
+  }
+
+  test('rewrites master URIs to hls-url and variant URIs to seg-url with the page token', async () => {
+    const { createSources } = await import('../server/sources.mjs');
+    const sources = createSources({ fetchImpl: relayMock });
+    const master = await sources.hlsRemotePlaylist(enc('https://tv.imgcdn.kim/newtv/hls/nf/82811466.m3u8'), 'tok+1');
+    assert.ok(master.includes(`URI="/api/v1/sources/netmirror/hls-url/${enc(AUDIO_URL)}?xso_token=tok%2B1"`));
+    assert.ok(master.includes(`/api/v1/sources/netmirror/hls-url/${enc(VARIANT_URL)}?xso_token=tok%2B1`));
+    assert.ok(!master.includes('freecdn4.top'));
+    const variant = await sources.hlsRemotePlaylist(enc(VARIANT_URL), 'tok');
+    assert.ok(variant.includes(`/api/v1/sources/netmirror/seg-url/${enc(SEG_URL)}?xso_token=tok`));
+    assert.ok(!variant.includes('2560_000.jpg'));
+    const audio = await sources.hlsRemotePlaylist(enc(AUDIO_URL));
+    assert.ok(audio.includes(`/api/v1/sources/netmirror/seg-url/${enc('https://s88.nm-cdn30.top/files/82811466/a/0/1376_000.js')}`));
+    const sub = await sources.hlsRemotePlaylist(enc('https://subscdn.top/subs/82811466/en.m3u8'));
+    assert.ok(sub.includes(`/api/v1/sources/netmirror/seg-url/${enc(VTT_URL)}`));
+
+    const seg = await sources.hlsRemoteSegment(enc(SEG_URL));
+    assert.equal(seg.type, 'video/mp2t');
+    assert.deepEqual([...seg.buf.subarray(0, 4)], [...TS.subarray(0, 4)]);
+    const vtt = await sources.hlsRemoteSegment(enc(VTT_URL));
+    assert.equal(vtt.type, 'text/vtt; charset=utf-8');
+
+    await assert.rejects(sources.hlsRemotePlaylist(enc('https://evil.example/x.m3u8')), /not allowed/);
+    await assert.rejects(sources.hlsRemotePlaylist('bad!ref'), /Invalid/);
+    await assert.rejects(sources.hlsRemoteSegment(enc('http://s01.freecdn4.top/x.jpg')), /not allowed/);
+  });
+
+  test('bootstrap and url-keyed routes serve playlists and segments over HTTP', async () => {
+    const created = createApp({
+      catalogPath: catalogFixturePath,
+      publicDir: PUBLIC_DIR,
+      fetchImpl: relayMock,
+      reposFetchImpl: reposMockFetch,
+      sourcesFetchImpl: relayMock,
+      phisherFetchImpl: phisherMockFetch,
+      yomoviesFetchImpl: yomoviesMockFetch,
+    });
+    const server = created.server;
+    await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const shell = await openPage(base);
+
+      const unauth = await apiFetch('/api/v1/sources/netmirror/bootstrap/82811466?ott=nf', {}, base, '');
+      assert.equal(unauth.status, 401);
+
+      const boot = await apiFetch('/api/v1/sources/netmirror/bootstrap/82811466?ott=nf', {}, base, shell.cookie);
+      assert.equal(boot.status, 200);
+      assert.equal((await boot.json()).url, 'https://tv.imgcdn.kim/newtv/hls/nf/82811466.m3u8');
+
+      const playlist = await apiFetch(`/api/v1/sources/netmirror/hls-url/${enc(VARIANT_URL)}`, {}, base, shell.cookie);
+      assert.equal(playlist.status, 200);
+      assert.match(playlist.headers.get('content-type'), /application\/vnd\.apple\.mpegurl/);
+      const text = await playlist.text();
+      assert.ok(text.includes(`/api/v1/sources/netmirror/seg-url/${enc(SEG_URL)}`));
+
+      const seg = await apiFetch(`/api/v1/sources/netmirror/seg-url/${enc(SEG_URL)}`, {}, base, shell.cookie);
+      assert.equal(seg.status, 200);
+      assert.equal(seg.headers.get('content-type'), 'video/mp2t');
+      assert.deepEqual([...new Uint8Array(await seg.arrayBuffer()).subarray(0, 4)], [...TS.subarray(0, 4)]);
+
+      const blocked = await apiFetch(`/api/v1/sources/netmirror/seg-url/${enc('https://evil.example/x.jpg')}`, {}, base, shell.cookie);
+      assert.equal(blocked.status, 502);
+      assert.equal((await blocked.json()).code, 'SOURCE_UNAVAILABLE');
+
+      const malformed = await apiFetch('/api/v1/sources/netmirror/hls-url/not_base64!', {}, base, shell.cookie);
+      assert.equal(malformed.status, 400);
+    } finally {
+      await new Promise((resolvePromise) => server.close(resolvePromise));
+    }
+  });
+});

@@ -55,7 +55,7 @@ const CSP =
   "default-src 'self'; img-src 'self' data: blob:; " +
   "media-src 'self' blob: https://archive.org https://*.archive.org https://*.moviesdl.site; " +
   "style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; " +
-  "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; " +
+  "font-src 'self'; connect-src 'self' blob: https://tv.imgcdn.kim; frame-ancestors 'none'; base-uri 'self'; " +
   "form-action 'self'; object-src 'none'";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -820,7 +820,7 @@ export function createApp(options = {}) {
     const isMedia =
       /^\/api\/v1\/movies\/[^/]+\/(stream|poster|subtitles\/\d+\.vtt)$/.test(pathname) ||
       /^\/api\/v1\/repos\/icons\/[^/]+$/.test(pathname) ||
-      /^\/api\/v1\/sources\/(netmirror\/(stream|hls|hls-seg)\/[^/]+|image|phisher\/stream\/[^/]+\/[^/]+|yomovies\/stream\/[^/]+)$/.test(pathname);
+      /^\/api\/v1\/sources\/(netmirror\/(stream|hls|hls-seg|hls-url|seg-url)\/[^/]+|image|phisher\/stream\/[^/]+\/[^/]+|yomovies\/stream\/[^/]+)$/.test(pathname);
     const rate = takeRateLimit(req, isMedia ? 'media' : 'api', isMedia ? mediaRateLimit : apiRateLimit);
     if (!rate.ok) {
       return sendError(req, res, 429, 'Too many requests', 'RATE_LIMITED', { 'Retry-After': String(rate.retryAfter) });
@@ -1047,6 +1047,17 @@ export function createApp(options = {}) {
         return upstreamError(req, res, 'NetMirror stream unavailable', err);
       }
     }
+    m = pathname.match(/^\/api\/v1\/sources\/netmirror\/bootstrap\/([^/]+)$/);
+    if (m) {
+      const id = safeDecode(m[1]);
+      if (!id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      try {
+        const stream = await sources.stream(id, sourceOtt);
+        return sendJson(req, res, 200, { url: stream.url, type: stream.type }, {}, 'private, max-age=300');
+      } catch (err) {
+        return upstreamError(req, res, 'NetMirror stream unavailable', err);
+      }
+    }
     m = pathname.match(/^\/api\/v1\/sources\/netmirror\/hls\/([^/]+)$/);
     if (m) {
       const id = safeDecode(m[1]);
@@ -1072,6 +1083,33 @@ export function createApp(options = {}) {
           clampInt(sp.get('u'), 0, 64, 0),
           clampInt(sp.get('s'), 0, 8192, 0),
         );
+        return sendBuffer(req, res, 200, buf, type, 'private, max-age=3600');
+      } catch (err) {
+        return upstreamError(req, res, 'NetMirror segment unavailable', err);
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/netmirror\/hls-url\/([^/]+)$/);
+    if (m) {
+      const encoded = safeDecode(m[1]);
+      if (!encoded || !/^[A-Za-z0-9_-]{1,2048}$/.test(encoded)) {
+        return sendError(req, res, 400, 'Invalid playlist reference', 'BAD_REQUEST');
+      }
+      try {
+        const pageToken = hasValidApiToken(req, url) ? readApiToken(req, url) : '';
+        const text = await sources.hlsRemotePlaylist(encoded, pageToken);
+        return sendBuffer(req, res, 200, Buffer.from(text, 'utf8'), 'application/vnd.apple.mpegurl; charset=utf-8', 'private, max-age=60');
+      } catch (err) {
+        return upstreamError(req, res, 'NetMirror playlist unavailable', err);
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/netmirror\/seg-url\/([^/]+)$/);
+    if (m) {
+      const encoded = safeDecode(m[1]);
+      if (!encoded || !/^[A-Za-z0-9_-]{1,2048}$/.test(encoded)) {
+        return sendError(req, res, 400, 'Invalid segment reference', 'BAD_REQUEST');
+      }
+      try {
+        const { buf, type } = await sources.hlsRemoteSegment(encoded);
         return sendBuffer(req, res, 200, buf, type, 'private, max-age=3600');
       } catch (err) {
         return upstreamError(req, res, 'NetMirror segment unavailable', err);

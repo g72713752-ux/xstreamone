@@ -109,6 +109,8 @@ export function initPlayer({ movie, root, addCleanup }) {
   const prefs = loadPrefs();
   let destroyed = false;
   let hlsInstance = null;
+  let hlsBlobUrl = '';
+  let attachSeq = 0;
   let sourceIndex = pickDefaultSource(sources);
   let currentTrack = -1;
   let menuMode = null;
@@ -495,6 +497,55 @@ export function initPlayer({ movie, root, addCleanup }) {
     });
   }
 
+  // Vercel's function egress gets an HTML 403 from tv.imgcdn.kim for the
+  // master playlist, so the browser fetches the master itself (the host sends
+  // CORS *), rewrites every URI to the same-origin URL-keyed proxy routes and
+  // hands hls.js a blob manifest. Any failure falls back to the server route.
+  async function clientMasterUrl(streamUrl) {
+    const bootstrapUrl = streamUrl.replace('/sources/netmirror/stream/', '/sources/netmirror/bootstrap/');
+    if (bootstrapUrl === streamUrl) return null;
+    try {
+      const infoRes = await fetch(bootstrapUrl, {
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+      });
+      if (!infoRes.ok) return null;
+      const info = await infoRes.json();
+      const masterUrl = String((info && info.url) || '');
+      if (!/^https:\/\/tv\.imgcdn\.kim\//i.test(masterUrl)) return null;
+      const masterRes = await fetch(masterUrl, { mode: 'cors', credentials: 'omit', cache: 'no-store' });
+      if (!masterRes.ok) return null;
+      const text = await masterRes.text();
+      if (!text.startsWith('#EXTM3U')) return null;
+      const base = new URL(masterUrl);
+      const origin = window.location.origin;
+      const proxyUrl = (raw) => {
+        const resolved = new URL(raw, base).href;
+        const encoded = btoa(resolved).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        // hls.js resolves relative URLs against the blob manifest base, so
+        // the proxy links inside it must keep their origin.
+        return `${origin}${withToken(`/api/v1/sources/netmirror/hls-url/${encoded}`)}`;
+      };
+      const rewritten = text
+        .split(/\r?\n/)
+        .map((line) => {
+          const t = line.trim();
+          if (!t) return line;
+          if (t.startsWith('#')) {
+            return line.replace(/URI="([^"]*)"/g, (match, raw) => {
+              const uri = raw.trim();
+              return uri ? `URI="${proxyUrl(uri)}"` : match;
+            });
+          }
+          return proxyUrl(t);
+        })
+        .join('\n');
+      return URL.createObjectURL(new Blob([rewritten], { type: 'application/vnd.apple.mpegurl' }));
+    } catch {
+      return null;
+    }
+  }
+
   function isExternalSource(s) {
     return Boolean(s && (s.playMode === 'embed' || s.playMode === 'external' || s.playMode === 'magnet'));
   }
@@ -660,6 +711,7 @@ export function initPlayer({ movie, root, addCleanup }) {
   // even though its native pipeline cannot decode the stream, so hls.js is the
   // primary path whenever MSE is available; native HLS is only for iOS Safari.
   async function attachSource(url) {
+    const seq = ++attachSeq;
     shell.classList.remove('external-mode');
     if (hlsInstance) {
       try {
@@ -669,6 +721,14 @@ export function initPlayer({ movie, root, addCleanup }) {
       }
       hlsInstance = null;
     }
+    if (hlsBlobUrl) {
+      try {
+        URL.revokeObjectURL(hlsBlobUrl);
+      } catch {
+        // ignore
+      }
+      hlsBlobUrl = '';
+    }
     const isHls = /\.m3u8($|\?)/i.test(url) || url.includes('/sources/netmirror/');
     if (isHls) {
       let Hls = null;
@@ -677,8 +737,26 @@ export function initPlayer({ movie, root, addCleanup }) {
       } catch {
         Hls = null;
       }
-      if (destroyed) return;
+      if (destroyed || seq !== attachSeq) return;
       if (Hls && Hls.isSupported()) {
+        let loadUrl = url;
+        if (url.includes('/sources/netmirror/stream/')) {
+          const blobUrl = await clientMasterUrl(url);
+          if (destroyed || seq !== attachSeq) {
+            if (blobUrl) {
+              try {
+                URL.revokeObjectURL(blobUrl);
+              } catch {
+                // ignore
+              }
+            }
+            return;
+          }
+          if (blobUrl) {
+            hlsBlobUrl = blobUrl;
+            loadUrl = blobUrl;
+          }
+        }
         // Drop any native src left by a previous attach so MSE owns the element.
         video.removeAttribute('src');
         try {
@@ -710,7 +788,7 @@ export function initPlayer({ movie, root, addCleanup }) {
           }
           handleSourceFailure();
         });
-        inst.loadSource(url);
+        inst.loadSource(loadUrl);
         inst.attachMedia(video);
         return;
       }
@@ -1249,6 +1327,14 @@ export function initPlayer({ movie, root, addCleanup }) {
         // ignore
       }
       hlsInstance = null;
+    }
+    if (hlsBlobUrl) {
+      try {
+        URL.revokeObjectURL(hlsBlobUrl);
+      } catch {
+        // ignore
+      }
+      hlsBlobUrl = '';
     }
     clearTimeout(idleTimer);
     document.removeEventListener('keydown', onKeyDown);

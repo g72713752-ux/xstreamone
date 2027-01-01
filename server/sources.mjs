@@ -65,6 +65,34 @@ function resolveUrl(uri, base) {
   }
 }
 
+const NETTV_PLAYLIST_REFERER = 'https://net90.cc';
+// Only NewTV's own CDN families may be fetched through the URL-keyed proxy
+// routes; everything else is rejected before any outbound request.
+const NETTV_HLS_HOST = /^(?:[a-z0-9-]+\.)*(?:freecdn\d*\.top|nm-cdn\d+\.top|imgcdn\.kim|subscdn\.top)$/i;
+
+function isAllowedNewtvUrl(value) {
+  try {
+    const u = new URL(String(value));
+    return u.protocol === 'https:' && !u.username && !u.password && NETTV_HLS_HOST.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function encodeNewtvUrl(url) {
+  return Buffer.from(String(url), 'utf8').toString('base64url');
+}
+
+function decodeNewtvUrl(encoded) {
+  const s = String(encoded || '');
+  if (!s || s.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(s)) {
+    throw new Error('Invalid NewTV playlist reference');
+  }
+  const url = Buffer.from(s, 'base64url').toString('utf8');
+  if (!isAllowedNewtvUrl(url)) throw new Error('NewTV playlist host not allowed');
+  return url;
+}
+
 function parseRuntime(value) {
   let total = 0;
   for (const part of String(value || '').split(' ')) {
@@ -670,6 +698,68 @@ export function createSources(options = {}) {
     return { buf, type: detectSegmentType(buf, seg.headers.get('content-type'), target) };
   }
 
+  // ---- URL-keyed HLS relay (used when this host cannot reach the master) ----
+  // The browser fetches the master playlist from tv.imgcdn.kim directly (CORS
+  // *), rewrites its URIs to these routes, and hls.js loads variants, audio,
+  // subtitles and segments through the same-origin proxy below. Each upstream
+  // URL travels base64url-encoded in the path so the routes stay stateless
+  // across serverless instances.
+
+  function rewriteRemotePlaylist(text, baseUrl, makeUrl) {
+    return String(text)
+      .split(/\r?\n/)
+      .map((line) => {
+        const t = line.trim();
+        if (!t) return line;
+        if (t.startsWith('#')) {
+          return line.replace(/URI="([^"]*)"/g, (match, raw) => {
+            const uri = raw.trim();
+            if (!uri) return match;
+            return `URI="${makeUrl(resolveUrl(uri, baseUrl))}"`;
+          });
+        }
+        return makeUrl(resolveUrl(t, baseUrl));
+      })
+      .join('\n');
+  }
+
+  async function fetchRemotePlaylist(url) {
+    const res = await fetchImpl(url, {
+      headers: { ...NEWTV_BASE_HEADERS, Referer: NETTV_PLAYLIST_REFERER, Accept: '*/*' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res || !res.ok) {
+      throw new Error(`NewTV remote playlist unavailable: HTTP ${res ? res.status : 'no response'}`);
+    }
+    const text = await res.text();
+    if (text.length > MAX_PLAYLIST_CHARS) throw new Error('NewTV remote playlist too large');
+    return text;
+  }
+
+  async function hlsRemotePlaylist(encoded, token = '') {
+    const url = decodeNewtvUrl(encoded);
+    const text = await fetchRemotePlaylist(url);
+    const target = isMasterPlaylist(text)
+      ? (resolved) => `/api/v1/sources/netmirror/hls-url/${encodeNewtvUrl(resolved)}`
+      : (resolved) => `/api/v1/sources/netmirror/seg-url/${encodeNewtvUrl(resolved)}`;
+    const rewritten = rewriteRemotePlaylist(text, url, (resolved) => withTokenParam(target(resolved), token));
+    return `${rewritten.trimEnd()}\n`;
+  }
+
+  async function hlsRemoteSegment(encoded) {
+    const url = decodeNewtvUrl(encoded);
+    const seg = await fetchImpl(url, {
+      headers: { ...NEWTV_BASE_HEADERS, Referer: NETTV_PLAYLIST_REFERER, Accept: '*/*' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!seg || !seg.ok) {
+      throw new Error(`NewTV segment unavailable: HTTP ${seg ? seg.status : 'no response'}`);
+    }
+    const buf = Buffer.from(await seg.arrayBuffer());
+    if (buf.length > 64 * 1024 * 1024) throw new Error('NewTV segment too large');
+    return { buf, type: detectSegmentType(buf, seg.headers.get('content-type'), url) };
+  }
+
   function posterFor(id, ott = 'nf') {
     return posterLookup.get(`${ott}:${id}`) || null;
   }
@@ -683,6 +773,8 @@ export function createSources(options = {}) {
     hlsMaster,
     hlsVariant,
     hlsSegment,
+    hlsRemotePlaylist,
+    hlsRemoteSegment,
     posterFor,
   };
 }
