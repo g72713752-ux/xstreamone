@@ -307,7 +307,7 @@ before(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'xstreamone-test-'));
   catalogFixturePath = join(tempDir, 'catalog.json');
   await writeFile(catalogFixturePath, JSON.stringify(buildCatalog(upstreamBase)));
-  const created = createApp({ catalogPath: catalogFixturePath, publicDir: PUBLIC_DIR });
+  const created = createApp({ catalogPath: catalogFixturePath, publicDir: PUBLIC_DIR, reposFetchImpl: reposMockFetch });
   appCatalog = created.catalog;
   server = created.server;
   await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
@@ -1136,3 +1136,265 @@ describe('Vercel Function entrypoint', () => {
     }
   });
 });
+
+/* --------------------------------------------------------------------------
+   Source repositories (NetMirror, Phisher Repo, Mega Repository)
+   -------------------------------------------------------------------------- */
+
+const REPOS_PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(200, 3),
+]);
+
+const NETMIRROR_MANIFEST = {
+  name: 'NetMirror',
+  description: 'Netflix, Prime Video and Disney+ Hotstar content in multiple languages.',
+  manifestVersion: 1,
+  pluginLists: ['https://mock-repos.example/netmirror-plugins.json'],
+};
+const PHISHER_MANIFEST = {
+  name: 'Phisher Repo',
+  description: 'Phisher Repository',
+  manifestVersion: 1,
+  pluginLists: ['https://mock-repos.example/phisher-plugins.json'],
+};
+const MEGA_MANIFEST = {
+  name: 'Mega repository',
+  description: 'Add all repositories easily.',
+  manifestVersion: 1,
+  pluginLists: ['https://mock-repos.example/mega-plugins.json'],
+};
+
+const NETMIRROR_PROVIDERS = [
+  {
+    url: 'https://mock-repos.example/Netmirror.cs3',
+    status: 1,
+    version: 47,
+    name: 'Netmirror',
+    internalName: 'Netmirror',
+    authors: ['Sushan64'],
+    description: 'Netflix, PrimeVideo, Disney+ Hotstar Contents in Multiple Languages',
+    language: 'hi',
+    tvTypes: ['Movie', 'TvSeries'],
+    iconUrl: 'https://mock-repos.example/icon.png',
+    repositoryUrl: 'https://github.com/Sushan64/NetMirror-Extension',
+    apiVersion: 1,
+    fileSize: 55746,
+  },
+  {
+    url: 'https://mock-repos.example/PrimeMirror.cs3',
+    status: 1,
+    version: 12,
+    name: 'PrimeMirror',
+    internalName: 'PrimeMirror',
+    authors: [],
+    description: 'Prime Video titles in English',
+    language: 'en',
+    tvTypes: ['Movie', 'TvSeries'],
+    repositoryUrl: 'https://github.com/Sushan64/NetMirror-Extension',
+    apiVersion: 1,
+    fileSize: 20480,
+  },
+];
+
+const PHISHER_PROVIDERS = [
+  {
+    url: 'https://mock-repos.example/AnimePahe.cs3',
+    status: 1,
+    version: 31,
+    name: 'AnimePahe',
+    internalName: 'AnimePahe',
+    authors: ['Phisher98'],
+    description: 'Anime streams from AnimePahe',
+    language: 'en',
+    tvTypes: ['Movie', 'Anime', 'TvSeries'],
+    iconUrl: 'https://mock-repos.example/icon.png',
+    repositoryUrl: 'https://github.com/phisher98/cloudstream-extensions-phisher',
+    apiVersion: 1,
+    fileSize: 90000,
+  },
+  {
+    url: 'https://mock-repos.example/Goojara.cs3',
+    status: 1,
+    version: 18,
+    name: 'Goojara',
+    internalName: 'Goojara',
+    authors: ['Phisher98'],
+    description: 'Movies and TV series',
+    language: 'en',
+    tvTypes: ['Movie', 'TvSeries'],
+    repositoryUrl: 'https://github.com/phisher98/cloudstream-extensions-phisher',
+    apiVersion: 1,
+    fileSize: 40000,
+  },
+  {
+    url: 'https://mock-repos.example/Cinefreak.cs3',
+    status: 2,
+    version: 9,
+    name: 'Cinefreak',
+    internalName: 'Cinefreak',
+    authors: ['Hexated', 'Phisher98'],
+    description: 'Hindi movies',
+    language: 'hi',
+    tvTypes: ['Movie'],
+    repositoryUrl: 'https://github.com/phisher98/cloudstream-extensions-phisher',
+    apiVersion: 1,
+    fileSize: 30000,
+  },
+];
+
+const MEGA_PROVIDERS = [
+  {
+    url: 'https://mock-repos.example/MegaProvider.cs3',
+    status: 1,
+    version: 2,
+    name: 'MegaProvider',
+    internalName: 'MegaProvider',
+    authors: [],
+    description: 'This plugin adds all repositories each time the app is opened.',
+    language: 'en',
+    tvTypes: ['All'],
+    repositoryUrl: 'https://github.com/self-similarity/MegaRepo',
+    apiVersion: 1,
+    fileSize: 6929,
+  },
+];
+
+function reposJson(body) {
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+}
+
+function reposMockFetch(input) {
+  const url = String(input && input.url ? input.url : input);
+  if (url === 'https://raw.githubusercontent.com/Sushan64/NetMirror-Extension/refs/heads/builds/Netflix.json') return Promise.resolve(reposJson(NETMIRROR_MANIFEST));
+  if (url === 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json') return Promise.resolve(reposJson(PHISHER_MANIFEST));
+  if (url === 'https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json') return Promise.resolve(reposJson(MEGA_MANIFEST));
+  if (url === 'https://mock-repos.example/netmirror-plugins.json') return Promise.resolve(reposJson(NETMIRROR_PROVIDERS));
+  if (url === 'https://mock-repos.example/phisher-plugins.json') return Promise.resolve(reposJson(PHISHER_PROVIDERS));
+  if (url === 'https://mock-repos.example/mega-plugins.json') return Promise.resolve(reposJson(MEGA_PROVIDERS));
+  if (url === 'https://mock-repos.example/icon.png') {
+    return Promise.resolve(new Response(REPOS_PNG, { status: 200, headers: { 'Content-Type': 'image/png' } }));
+  }
+  return Promise.resolve(new Response('not found', { status: 404 }));
+}
+
+describe('source repositories API', () => {
+  let reposServer;
+  let reposBase;
+  let reposCookie;
+
+  function reposGet(path, init = {}, cookie = reposCookie) {
+    return apiFetch(path, init, reposBase, cookie);
+  }
+
+  before(async () => {
+    const created = createApp({
+      catalogPath: catalogFixturePath,
+      publicDir: PUBLIC_DIR,
+      fetchImpl: reposMockFetch,
+      reposFetchImpl: reposMockFetch,
+      reposTtlMs: 60 * 60 * 1000,
+    });
+    reposServer = created.server;
+    await new Promise((resolvePromise) => reposServer.listen(0, '127.0.0.1', resolvePromise));
+    reposBase = `http://127.0.0.1:${reposServer.address().port}`;
+    const shell = await openPage(reposBase);
+    reposCookie = shell.cookie;
+  });
+
+  after(async () => {
+    await new Promise((resolvePromise) => reposServer.close(resolvePromise));
+  });
+
+  test('GET /api/v1/repos lists the three integrated repositories', async () => {
+    const res = await reposGet('/api/v1/repos');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.repos.length, 3);
+    assert.deepEqual(body.repos.map((r) => r.key).sort(), ['mega', 'netmirror', 'phisher']);
+    assert.equal(body.providers, 6);
+    const phisher = body.repos.find((r) => r.key === 'phisher');
+    assert.equal(phisher.name, 'Phisher Repo');
+    assert.equal(phisher.providerCount, 3);
+    assert.ok(phisher.languages.some((l) => l.code === 'en' && l.label === 'English'));
+    assert.ok(phisher.types.includes('Anime'));
+  });
+
+  test('GET /api/v1/repos/providers filters by query, repo, language, type and status', async () => {
+    const all = await (await reposGet('/api/v1/repos/providers')).json();
+    assert.equal(all.total, 6);
+    assert.equal(all.items.length, 6);
+
+    const anime = await (await reposGet('/api/v1/repos/providers?q=anime')).json();
+    assert.equal(anime.total, 1);
+    assert.equal(anime.items[0].internalName, 'AnimePahe');
+
+    const byRepo = await (await reposGet('/api/v1/repos/providers?repo=phisher')).json();
+    assert.equal(byRepo.total, 3);
+
+    const hindi = await (await reposGet('/api/v1/repos/providers?lang=hi')).json();
+    assert.equal(hindi.total, 2);
+
+    const byType = await (await reposGet('/api/v1/repos/providers?type=anime')).json();
+    assert.equal(byType.total, 1);
+
+    const byStatus = await (await reposGet('/api/v1/repos/providers?status=2')).json();
+    assert.equal(byStatus.total, 1);
+    assert.equal(byStatus.items[0].internalName, 'Cinefreak');
+
+    const paged = await (await reposGet('/api/v1/repos/providers?limit=2')).json();
+    assert.equal(paged.items.length, 2);
+    assert.equal(paged.totalPages, 3);
+    assert.equal(paged.hasMore, true);
+  });
+
+  test('GET /api/v1/repos/:key returns one repository, unknown keys 404', async () => {
+    const res = await reposGet('/api/v1/repos/phisher');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.key, 'phisher');
+    assert.equal(body.providers.length, 3);
+    assert.ok(body.providers.every((p) => p.repo === 'phisher'));
+    assert.ok(body.providers[0].statusLabel);
+    assert.ok(body.providers[0].languageLabel);
+
+    const missing = await reposGet('/api/v1/repos/nope');
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).code, 'REPO_NOT_FOUND');
+  });
+
+  test('GET /api/v1/home includes the repository summary', async () => {
+    const { body } = await getJsonOn(reposBase, '/api/v1/home', reposCookie);
+    assert.ok(Array.isArray(body.repos));
+    assert.equal(body.repos.length, 3);
+    assert.ok(body.featured.length > 0);
+  });
+
+  test('provider icons are proxied same-origin with an SVG fallback', async () => {
+    const png = await reposGet('/api/v1/repos/icons/netmirror%3ANetmirror');
+    assert.equal(png.status, 200);
+    assert.match(png.headers.get('content-type'), /^image\/png/);
+    assert.deepEqual(Buffer.from(await png.arrayBuffer()), REPOS_PNG);
+
+    const svg = await reposGet('/api/v1/repos/icons/mega%3AMegaProvider');
+    assert.equal(svg.status, 200);
+    assert.match(svg.headers.get('content-type'), /image\/svg\+xml/);
+    assert.match(Buffer.from(await svg.arrayBuffer()).toString('utf8'), /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+
+    const missing = await reposGet('/api/v1/repos/icons/phisher%3ANope');
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).code, 'PROVIDER_NOT_FOUND');
+  });
+
+  test('repository routes stay behind the same-origin session gate', async () => {
+    const res = await reposGet('/api/v1/repos', {}, '');
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).code, 'SESSION_REQUIRED');
+  });
+});
+
+async function getJsonOn(origin, path, cookie) {
+  const res = await apiFetch(path, {}, origin, cookie);
+  const body = await res.json();
+  return { res, body };
+}

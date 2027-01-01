@@ -7,6 +7,7 @@ import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
+import { createRepos } from './repos.mjs';
 
 const VERSION = '1.0.0';
 const UA = 'XstreamOne/1.0 (+public-domain catalogue demo)';
@@ -85,16 +86,28 @@ export function createApp(options = {}) {
     // (and on any long-running Node host) streams are proxied same-origin.
     streamMode = process.env.XSTREAMONE_STREAM_MODE || (process.env.VERCEL ? 'redirect' : 'proxy'),
     sessionSecret: configuredSecret,
+    // Source-repository integration (NetMirror, Phisher Repo, Mega Repository).
+    // Upstream feeds are fetched server-side and cached in memory; the browser
+    // only ever talks to this origin.
+    reposFetchImpl = fetchImpl,
+    reposTtlMs,
   } = options;
   if (!catalogPath) throw new Error('createApp requires catalogPath');
   if (!publicDir) throw new Error('createApp requires publicDir');
 
   const catalog = createCatalog(loadCatalogFile(catalogPath));
+  const repos = createRepos({
+    fetchImpl: reposFetchImpl,
+    now,
+    ttlMs: Number.isFinite(reposTtlMs) ? reposTtlMs : undefined,
+  });
+  repos.warm();
   const publicRoot = resolve(publicDir);
   const shellPath = resolve(templatePath);
   const redirectStreams = streamMode === 'redirect';
   const posterCache = new Map();
   const vttCache = new Map();
+  const iconCache = new Map();
   const startedAt = now();
   // Every serverless instance must validate the same page tokens and cookies,
   // so on Vercel (or wherever SESSION_SECRET is set) the signing key is stable
@@ -430,6 +443,42 @@ export function createApp(options = {}) {
     sendBuffer(req, res, 200, buf, 'text/vtt; charset=utf-8', 'private, max-age=86400');
   }
 
+  async function handleRepoIcon(req, res, id) {
+    const provider = await repos.provider(id);
+    if (!provider) return sendError(req, res, 404, 'Provider not found', 'PROVIDER_NOT_FOUND');
+
+    let cached = iconCache.get(provider.id);
+    if (!cached) {
+      if (provider.iconUrl) {
+        try {
+          const upstream = await fetchImpl(provider.iconUrl, {
+            headers: { 'User-Agent': UA, Accept: 'image/*' },
+            redirect: 'follow',
+            signal: AbortSignal.timeout(12000),
+          });
+          const type = String(upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (upstream.ok && type.startsWith('image/') && buf.length > 64 && buf.length < 3_000_000) {
+            cached = { buf, type, fallback: false };
+          }
+        } catch {
+          // Fall through to the generated icon.
+        }
+      }
+      if (!cached) {
+        cached = {
+          buf: Buffer.from(repos.iconSvg(provider)),
+          type: 'image/svg+xml; charset=utf-8',
+          fallback: true,
+        };
+      }
+      iconCache.set(provider.id, cached);
+      if (iconCache.size > 400) iconCache.delete(iconCache.keys().next().value);
+    }
+    const cache = cached.fallback ? 'private, max-age=300' : 'private, max-age=86400';
+    sendBuffer(req, res, 200, cached.buf, cached.type, cache);
+  }
+
   async function handleApi(req, res, url) {
     baseHeaders(res, req);
     const method = req.method || 'GET';
@@ -462,7 +511,9 @@ export function createApp(options = {}) {
       return sendError(req, res, 405, 'Method not allowed', 'METHOD_NOT_ALLOWED', { Allow: 'GET, HEAD' });
     }
 
-    const isMedia = /^\/api\/v1\/movies\/[^/]+\/(stream|poster|subtitles\/\d+\.vtt)$/.test(pathname);
+    const isMedia =
+      /^\/api\/v1\/movies\/[^/]+\/(stream|poster|subtitles\/\d+\.vtt)$/.test(pathname) ||
+      /^\/api\/v1\/repos\/icons\/[^/]+$/.test(pathname);
     const rate = takeRateLimit(req, isMedia ? 'media' : 'api', isMedia ? mediaRateLimit : apiRateLimit);
     if (!rate.ok) {
       return sendError(req, res, 429, 'Too many requests', 'RATE_LIMITED', { 'Retry-After': String(rate.retryAfter) });
@@ -548,7 +599,8 @@ export function createApp(options = {}) {
       return sendJson(req, res, 200, { collections });
     }
     if (pathname === '/api/v1/home') {
-      return sendJson(req, res, 200, catalog.home());
+      await repos.ensure();
+      return sendJson(req, res, 200, { ...catalog.home(), repos: repos.summary().repos });
     }
     if (pathname === '/api/v1/random') {
       const id = catalog.randomId();
@@ -557,6 +609,29 @@ export function createApp(options = {}) {
     }
     if (pathname === '/api/v1/stats') {
       return sendJson(req, res, 200, catalog.stats());
+    }
+
+    // ---- Source-repository routes (NetMirror, Phisher Repo, Mega Repository) ----
+    m = pathname.match(/^\/api\/v1\/repos\/icons\/([^/]+)$/);
+    if (m) {
+      const id = safeDecode(m[1]);
+      if (!id) return sendError(req, res, 400, 'Invalid provider id', 'BAD_REQUEST');
+      return handleRepoIcon(req, res, id);
+    }
+    if (pathname === '/api/v1/repos') {
+      await repos.ensure();
+      return sendJson(req, res, 200, repos.summary());
+    }
+    if (pathname === '/api/v1/repos/providers') {
+      return sendJson(req, res, 200, await repos.list(Object.fromEntries(sp.entries())));
+    }
+    m = pathname.match(/^\/api\/v1\/repos\/([^/]+)$/);
+    if (m) {
+      const key = safeDecode(m[1]);
+      if (!key) return sendError(req, res, 400, 'Invalid repository key', 'BAD_REQUEST');
+      const repo = await repos.get(key);
+      if (!repo) return sendError(req, res, 404, 'Repository not found', 'REPO_NOT_FOUND');
+      return sendJson(req, res, 200, repo);
     }
     return sendError(req, res, 404, `Unknown API route: ${pathname}`, 'NOT_FOUND');
   }

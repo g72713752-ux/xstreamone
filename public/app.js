@@ -20,6 +20,7 @@ import {
   apiGet,
   toast,
   copyText,
+  withToken,
 } from './core.js';
 import { initPlayer } from './player.js';
 
@@ -71,6 +72,7 @@ function setActiveNav(path) {
     const sp = new URLSearchParams(location.search);
     key = sp.get('sort') === 'newest' && !sp.get('q') && !sp.get('genre') ? 'new' : 'movies';
   } else if (path.startsWith('/movie/') || path.startsWith('/watch/')) key = 'movies';
+  else if (path === '/sources' || path.startsWith('/sources/')) key = 'sources';
   else if (path === '/watchlist') key = 'watchlist';
   document.querySelectorAll('[data-nav]').forEach((el) => {
     const on = el.dataset.nav === key;
@@ -152,6 +154,8 @@ async function renderRoute({ scroll = true } = {}) {
   if (path === '/movies') return renderBrowse(seq);
   if (parts[0] === 'movie' && parts.length === 2) return renderDetail(seq, parts[1]);
   if (parts[0] === 'watch' && parts.length === 2) return renderWatch(seq, parts[1]);
+  if (path === '/sources') return renderSources(seq);
+  if (parts[0] === 'sources' && parts.length === 2) return renderSourceDetail(seq, parts[1]);
   if (path === '/watchlist') return renderWatchlist(seq);
   return renderNotFound(seq);
 }
@@ -371,6 +375,25 @@ async function renderHome(seq) {
       </section>`
     : '';
 
+  const repoCards = data.repos || [];
+  const repoStrip = repoCards.length
+    ? `<section class="home-section repo-strip-section" aria-labelledby="rail-repos-title">
+        <div class="section-head">
+          <div class="section-head-left">
+            <div class="section-kicker">Where the streams come from</div>
+            <h2 class="section-title" id="rail-repos-title">Source Repositories</h2>
+            <p class="section-sub">Cloudstream repositories feeding extra movies, series and anime sources</p>
+          </div>
+          <div class="section-tools">
+            <a class="section-link" href="/sources" data-link>Explore All ${icon('chevron-right')}</a>
+          </div>
+        </div>
+        <div class="repo-grid">
+          ${repoCards.map((r) => repoCardHtml(r)).join('')}
+        </div>
+      </section>`
+    : '';
+
   const bySlug = Object.fromEntries(collections.map((c) => [c.slug, c]));
   const preferred = ['trending', 'newly-added', 'top-rated', 'film-noir', 'sci-fi', 'horror', 'animation', 'westerns', 'silent-era', 'quick-gems'];
   const ordered = [
@@ -405,6 +428,7 @@ async function renderHome(seq) {
     <div class="home-body">
       ${continueRail}
       ${genreStrip}
+      ${repoStrip}
       ${rows.join('')}
     </div>`;
 
@@ -1198,6 +1222,388 @@ function renderWatchlist(seq) {
 }
 
 /* ==========================================================================
+   Source repositories (NetMirror, Phisher Repo, Mega Repository)
+   ========================================================================== */
+
+function providerIconUrl(provider) {
+  return withToken(`/api/v1/repos/icons/${encodeURIComponent(provider.id)}`);
+}
+
+function repoCardHtml(repo) {
+  const accent = /^#[0-9a-f]{3,8}$/i.test(String(repo.accent || '')) ? repo.accent : '#ff453a';
+  const langs = (repo.languages || []).slice(0, 4).map((l) => `<span class="badge">${esc(l.label)}</span>`).join('');
+  const types = (repo.types || []).slice(0, 3).map((t) => `<span class="badge type">${esc(t)}</span>`).join('');
+  const letter = esc(String(repo.name || '?').trim().slice(0, 1).toUpperCase() || '?');
+  return `<article class="repo-card" style="--repo-accent:${accent}">
+    <a class="repo-card-link" href="/sources/${esc(repo.key)}" data-link aria-label="${esc(`${repo.name} — browse providers`)}"></a>
+    <div class="repo-card-top">
+      <span class="repo-card-icon" aria-hidden="true">${letter}</span>
+      <div class="repo-card-head">
+        <h3 class="repo-card-name">${esc(repo.name)}</h3>
+        <div class="repo-card-count">${repo.providerCount || 0} provider${repo.providerCount === 1 ? '' : 's'}</div>
+      </div>
+    </div>
+    <p class="repo-card-desc">${esc(repo.description || '')}</p>
+    <div class="repo-card-badges">${langs}${types}</div>
+    <div class="repo-card-actions">
+      <span class="repo-card-cta">${icon('layers')} Browse providers ${icon('chevron-right')}</span>
+    </div>
+  </article>`;
+}
+
+function providerCardHtml(provider, reposByName) {
+  const repoName = reposByName[provider.repo] || provider.repo;
+  const statusClass = provider.status === 1 ? 'ok' : provider.status === 2 ? 'warn' : 'bad';
+  const types = (provider.typeLabels || []).slice(0, 4).map((t) => `<span class="badge type">${esc(t)}</span>`).join('');
+  const authors = (provider.authors || []).slice(0, 2).join(', ');
+  const link = provider.repositoryUrl || provider.url || '';
+  return `<article class="provider-card" data-provider="${esc(provider.id)}">
+    <div class="provider-top">
+      <img class="provider-icon" src="${esc(providerIconUrl(provider))}" alt="" loading="lazy" decoding="async" width="64" height="64">
+      <div class="provider-head">
+        <h3 class="provider-name">${esc(provider.name)}</h3>
+        <div class="provider-sub">${esc(provider.internalName)} · v${provider.version || 0}${authors ? ` · ${esc(authors)}` : ''}</div>
+      </div>
+      <span class="status-pill ${statusClass}" title="${esc(provider.statusLabel)}">${esc(provider.statusLabel)}</span>
+    </div>
+    <p class="provider-desc">${esc(truncate(provider.description || '', 150)) || 'No description provided.'}</p>
+    <div class="provider-badges">
+      <span class="badge repo">${esc(repoName)}</span>
+      <span class="badge lang">${esc(provider.languageLabel)}</span>
+      ${types}
+    </div>
+    <div class="provider-actions">
+      ${link ? `<a class="btn btn-ghost btn-sm" href="${esc(link)}" target="_blank" rel="noopener">${icon('external')} Repository</a>` : ''}
+      ${link ? `<button type="button" class="btn btn-ghost btn-sm" data-copy-provider="${esc(link)}">${icon('copy')} Copy link</button>` : ''}
+    </div>
+  </article>`;
+}
+
+function sourcesSkeleton() {
+  return `<div class="page"><div class="container">
+    <div class="page-head">
+      <div class="sk sk-line" style="height:12px;width:90px"></div>
+      <div class="sk sk-line" style="height:46px;width:min(420px,70%);margin-top:14px"></div>
+      <div class="sk sk-line w60"></div>
+    </div>
+    <div class="repo-grid">${'<div class="sk" style="height:190px;border-radius:14px"></div>'.repeat(3)}</div>
+    <div class="grid" style="margin-top:30px">${'<div class="sk" style="height:150px;border-radius:12px"></div>'.repeat(8)}</div>
+  </div></div>`;
+}
+
+function sourceDetailSkeleton() {
+  return `<div class="page"><div class="container">
+    <div class="sk" style="height:170px;border-radius:16px"></div>
+    <div class="grid" style="margin-top:30px">${'<div class="sk" style="height:150px;border-radius:12px"></div>'.repeat(8)}</div>
+  </div></div>`;
+}
+
+function sourcesFilterBar() {
+  return `<div class="filters sources-filters" role="search" aria-label="Filter source providers">
+    <div class="field field-search">
+      ${icon('search')}
+      <input id="sources-q" class="input" type="search" placeholder="Search providers, descriptions, languages…" aria-label="Search providers" autocomplete="off">
+    </div>
+    <select id="sources-repo" class="select" aria-label="Repository">
+      <option value="">All repositories</option>
+    </select>
+    <select id="sources-lang" class="select" aria-label="Language">
+      <option value="">Any language</option>
+    </select>
+    <select id="sources-type" class="select" aria-label="Content type">
+      <option value="">Any type</option>
+    </select>
+    <select id="sources-status" class="select" aria-label="Status">
+      <option value="">Any status</option>
+      <option value="1">Online</option>
+      <option value="2">Update available</option>
+      <option value="3">Broken</option>
+    </select>
+    <button type="button" class="filter-clear" id="sources-clear">Clear</button>
+  </div>`;
+}
+
+async function renderSources(seq) {
+  setTitle('Sources — XstreamOne');
+  app.innerHTML = sourcesSkeleton();
+
+  let reposData;
+  let providersData;
+  try {
+    [reposData, providersData] = await Promise.all([
+      apiGet('/repos'),
+      apiGet('/repos/providers?limit=200'),
+    ]);
+  } catch {
+    if (seq !== routeSeq) return;
+    app.innerHTML = errorView('The source repositories could not be loaded. The upstream feeds may be busy — try again.');
+    return;
+  }
+  if (seq !== routeSeq) return;
+
+  const repos = reposData.repos || [];
+  const providers = providersData.items || [];
+  const reposByName = Object.fromEntries(repos.map((r) => [r.key, r.name]));
+  const languages = [...new Set(providers.map((p) => p.language))].sort();
+  const types = [...new Set(providers.flatMap((p) => p.tvTypes))].sort();
+
+  const initial = new URLSearchParams(location.search);
+  let state = {
+    q: initial.get('q') || '',
+    repo: initial.get('repo') || '',
+    lang: initial.get('lang') || '',
+    type: initial.get('type') || '',
+    status: initial.get('status') || '',
+  };
+
+  app.innerHTML = `<div class="page">
+    <div class="container">
+      <div class="page-head">
+        <div class="eyebrow">Sources</div>
+        <h1 class="page-title">Source repositories</h1>
+        <p class="page-sub">Every Cloudstream repository wired into XstreamOne — ${providersData.total || providers.length} providers across ${repos.length} repos, fetched and normalised server-side.</p>
+      </div>
+      <div class="repo-grid repo-grid-top">
+        ${repos.map((r) => repoCardHtml(r)).join('')}
+      </div>
+      ${sourcesFilterBar()}
+      <div class="result-bar">
+        <div id="sources-summary" aria-live="polite"></div>
+        <div class="active-filters" id="sources-pills"></div>
+      </div>
+      <div id="sources-results"></div>
+    </div>
+  </div>`;
+
+  const pageEl = app.querySelector('.page');
+  const repoSel = pageEl.querySelector('#sources-repo');
+  const langSel = pageEl.querySelector('#sources-lang');
+  const typeSel = pageEl.querySelector('#sources-type');
+  const statusSel = pageEl.querySelector('#sources-status');
+  const qInput = pageEl.querySelector('#sources-q');
+  const summaryEl = pageEl.querySelector('#sources-summary');
+  const pillsEl = pageEl.querySelector('#sources-pills');
+  const resultsEl = pageEl.querySelector('#sources-results');
+
+  for (const r of repos) {
+    const opt = document.createElement('option');
+    opt.value = r.key;
+    opt.textContent = `${r.name} (${r.providerCount})`;
+    repoSel.appendChild(opt);
+  }
+  for (const code of languages) {
+    const label = (providers.find((p) => p.language === code) || {}).languageLabel || code;
+    const opt = document.createElement('option');
+    opt.value = code;
+    opt.textContent = label;
+    langSel.appendChild(opt);
+  }
+  for (const t of types) {
+    const opt = document.createElement('option');
+    opt.value = t;
+    opt.textContent = t;
+    typeSel.appendChild(opt);
+  }
+
+  repoSel.value = state.repo;
+  langSel.value = state.lang;
+  typeSel.value = state.type;
+  statusSel.value = state.status;
+  qInput.value = state.q;
+
+  function syncUrl() {
+    const cur = new URLSearchParams();
+    for (const [key, value] of Object.entries(state)) {
+      if (value) cur.set(key, value);
+    }
+    const qs = cur.toString();
+    history.replaceState(history.state, '', `/sources${qs ? `?${qs}` : ''}`);
+  }
+
+  function drawPills(total) {
+    const pills = [];
+    const add = (key, label) => {
+      pills.push(`<span class="filter-pill">${esc(label)}<button type="button" data-clear-source-filter="${key}" aria-label="Remove filter ${esc(label)}">${icon('x')}</button></span>`);
+    };
+    if (state.q) add('q', `“${state.q}”`);
+    if (state.repo) add('repo', reposByName[state.repo] || state.repo);
+    if (state.lang) add('lang', (providers.find((p) => p.language === state.lang) || {}).languageLabel || state.lang);
+    if (state.type) add('type', state.type);
+    if (state.status) add('status', statusSel.options[statusSel.selectedIndex]?.text || state.status);
+    pillsEl.innerHTML = pills.join('');
+    summaryEl.innerHTML = `<strong>${Number(total).toLocaleString('en-US')}</strong> provider${total === 1 ? '' : 's'}${pills.length ? ' match' : ' in the repositories'}`;
+  }
+
+  function drawResults() {
+    if (seq !== routeSeq || !pageEl.isConnected) return;
+    const shown = providers.filter((p) => {
+      if (state.repo && p.repo !== state.repo) return false;
+      if (state.lang && p.language !== state.lang) return false;
+      if (state.type && !p.tvTypes.some((t) => t.toLowerCase() === state.type.toLowerCase())) return false;
+      if (state.status && String(p.status) !== state.status) return false;
+      if (state.q) {
+        const hay = `${p.name} ${p.internalName} ${p.description} ${p.languageLabel}`.toLowerCase();
+        if (!hay.includes(state.q.toLowerCase())) return false;
+      }
+      return true;
+    });
+    if (!shown.length) {
+      resultsEl.innerHTML = `<div class="empty-state">
+        <div class="empty-icon">${icon('search')}</div>
+        <h3>No providers match</h3>
+        <p>Try a different search, repository or language — or clear the filters to see everything.</p>
+        <div class="notfound-actions">
+          <button type="button" class="btn btn-play" id="sources-empty-clear">${icon('x')} Clear filters</button>
+        </div>
+      </div>`;
+    } else {
+      resultsEl.innerHTML = `<div class="provider-grid">${shown.map((p) => providerCardHtml(p, reposByName)).join('')}</div>`;
+    }
+    drawPills(shown.length);
+  }
+
+  let qTimer = 0;
+  qInput.addEventListener('input', () => {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => {
+      if (seq !== routeSeq || !pageEl.isConnected) return;
+      state.q = qInput.value.trim();
+      syncUrl();
+      drawResults();
+    }, 220);
+  });
+  repoSel.addEventListener('change', () => { state.repo = repoSel.value; syncUrl(); drawResults(); });
+  langSel.addEventListener('change', () => { state.lang = langSel.value; syncUrl(); drawResults(); });
+  typeSel.addEventListener('change', () => { state.type = typeSel.value; syncUrl(); drawResults(); });
+  statusSel.addEventListener('change', () => { state.status = statusSel.value; syncUrl(); drawResults(); });
+
+  pageEl.addEventListener('click', (e) => {
+    const clear = e.target.closest('[data-clear-source-filter]');
+    if (clear) {
+      const key = clear.dataset.clearSourceFilter;
+      state[key] = '';
+      if (key === 'q') qInput.value = '';
+      if (key === 'repo') repoSel.value = '';
+      if (key === 'lang') langSel.value = '';
+      if (key === 'type') typeSel.value = '';
+      if (key === 'status') statusSel.value = '';
+      syncUrl();
+      drawResults();
+      return;
+    }
+    if (e.target.closest('#sources-empty-clear') || e.target.closest('#sources-clear')) {
+      state = { q: '', repo: '', lang: '', type: '', status: '' };
+      qInput.value = '';
+      repoSel.value = '';
+      langSel.value = '';
+      typeSel.value = '';
+      statusSel.value = '';
+      syncUrl();
+      drawResults();
+    }
+  });
+
+  addCleanup(() => clearTimeout(qTimer));
+  syncUrl();
+  drawResults();
+}
+
+async function renderSourceDetail(seq, key) {
+  setTitle('Source — XstreamOne');
+  app.innerHTML = sourceDetailSkeleton();
+
+  let repo;
+  try {
+    repo = await apiGet(`/repos/${encodeURIComponent(key)}`);
+  } catch (err) {
+    if (seq !== routeSeq) return;
+    if (err.status === 404) {
+      renderNotFound(seq);
+      return;
+    }
+    app.innerHTML = errorView('We couldn’t load this repository right now. The upstream feed may be busy.');
+    return;
+  }
+  if (seq !== routeSeq) return;
+
+  setTitle(`${repo.name} — Sources — XstreamOne`);
+  const accent = /^#[0-9a-f]{3,8}$/i.test(String(repo.accent || '')) ? repo.accent : '#ff453a';
+  const letter = esc(String(repo.name || '?').trim().slice(0, 1).toUpperCase() || '?');
+  const providers = repo.providers || [];
+  const reposByName = { [repo.key]: repo.name };
+  const languages = (repo.languages || []).map((code) => {
+    const label = (providers.find((p) => p.language === code) || {}).languageLabel || code;
+    return `<span class="badge lang">${esc(label)}</span>`;
+  }).join('');
+  const types = (repo.types || []).slice(0, 6).map((t) => `<span class="badge type">${esc(t)}</span>`).join('');
+
+  app.innerHTML = `<div class="page">
+    <div class="container">
+      <a class="breadcrumb" href="/sources" data-link>${icon('arrow-left')} All sources</a>
+      <section class="repo-hero" style="--repo-accent:${accent}" aria-labelledby="repo-hero-title">
+        <span class="repo-hero-icon" aria-hidden="true">${letter}</span>
+        <div class="repo-hero-body">
+          <div class="eyebrow">Source repository</div>
+          <h1 class="page-title" id="repo-hero-title">${esc(repo.name)}</h1>
+          <p class="page-sub">${esc(repo.description || '')}</p>
+          <div class="repo-hero-badges">${languages}${types}</div>
+          <div class="repo-hero-stats">
+            <span class="pill accent">${icon('layers')} ${providers.length} provider${providers.length === 1 ? '' : 's'}</span>
+            ${repo.stale ? '<span class="pill">Serving cached data</span>' : ''}
+          </div>
+          <div class="repo-hero-actions">
+            <button type="button" class="btn btn-play btn-sm" data-copy-repo="${esc(repo.repoUrl)}">${icon('copy')} Add to Cloudstream</button>
+            ${repo.siteUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(repo.siteUrl)}" target="_blank" rel="noopener">${icon('external')} GitHub repository</a>` : ''}
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-provider="${esc(repo.repoUrl)}">${icon('copy')} Copy repo URL</button>
+          </div>
+        </div>
+      </section>
+      <div class="filters sources-filters" role="search" aria-label="Filter providers in this repository">
+        <div class="field field-search">
+          ${icon('search')}
+          <input id="repo-q" class="input" type="search" placeholder="Search providers in ${esc(repo.name)}…" aria-label="Search providers" autocomplete="off">
+        </div>
+      </div>
+      <div class="result-bar">
+        <div id="repo-summary" aria-live="polite"></div>
+      </div>
+      <div id="repo-results"></div>
+    </div>
+  </div>`;
+
+  const pageEl = app.querySelector('.page');
+  const qInput = pageEl.querySelector('#repo-q');
+  const resultsEl = pageEl.querySelector('#repo-results');
+  const summaryEl = pageEl.querySelector('#repo-summary');
+
+  function draw() {
+    if (seq !== routeSeq || !pageEl.isConnected) return;
+    const q = qInput.value.trim().toLowerCase();
+    const shown = q
+      ? providers.filter((p) => `${p.name} ${p.internalName} ${p.description}`.toLowerCase().includes(q))
+      : providers;
+    if (!shown.length) {
+      resultsEl.innerHTML = `<div class="empty-state">
+        <div class="empty-icon">${icon('search')}</div>
+        <h3>No providers match</h3>
+        <p>Try a different search inside ${esc(repo.name)}.</p>
+      </div>`;
+    } else {
+      resultsEl.innerHTML = `<div class="provider-grid">${shown.map((p) => providerCardHtml(p, reposByName)).join('')}</div>`;
+    }
+    summaryEl.innerHTML = `<strong>${shown.length}</strong> provider${shown.length === 1 ? '' : 's'}${q ? ` matching “${esc(qInput.value.trim())}”` : ` in ${esc(repo.name)}`}`;
+  }
+
+  let qTimer = 0;
+  qInput.addEventListener('input', () => {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(draw, 200);
+  });
+  addCleanup(() => clearTimeout(qTimer));
+  draw();
+}
+
+/* ==========================================================================
    Global bindings
    ========================================================================== */
 
@@ -1323,6 +1729,23 @@ document.addEventListener('click', (e) => {
   if (!btn) return;
   e.preventDefault();
   copyText(location.href, 'Link copied to clipboard');
+});
+
+// Source-repository copy actions (provider links and Cloudstream repo URLs).
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-copy-provider]');
+  if (!btn) return;
+  e.preventDefault();
+  const value = btn.dataset.copyProvider;
+  if (value) copyText(value, 'Link copied to clipboard');
+});
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-copy-repo]');
+  if (!btn) return;
+  e.preventDefault();
+  const value = btn.dataset.copyRepo;
+  if (value) copyText(value, 'Repo URL copied — add it in Cloudstream → Repositories');
 });
 
 // Rail arrows.

@@ -21,6 +21,7 @@
 | **Film detail** | Full-bleed backdrop with a landscape key-art card, genre links, synopsis, About sidebar with facts table (director, runtime, audience, quality, subtitles, licence, date added), watchlist, share, archive-source link and a “More like this” rail. |
 | **Custom player** | Play/pause, 10-second skip, drag-to-seek progress bar with buffered ranges and hover time tooltip, volume slider, mute, playback speed (0.5×–2×), quality switching that preserves position, WebVTT subtitles with language menu, Picture-in-Picture, fullscreen, auto-hiding controls, keyboard shortcuts, error recovery with retry/next-source, end screen with replay and up-next links, resume-where-you-left-off, and Media Session (OS/lock-screen) integration. |
 | **Library** | Watchlist stored in `localStorage` under `xstreamone:*` keys with a live header badge; progress tracking across sessions; Continue Watching rail on the home page. Data saved under the earlier `orvessa:*`, `kuvio:*`, `reelhaven:*` or `bestone:*` keys migrates automatically on first load. |
+| **Sources** | Three Cloudstream repositories wired in — **NetMirror**, **Phisher Repo** and the **Mega Repository**. 100+ providers are fetched and normalised server-side, browsable on `/sources` with live search and repository / language / type / status filters, per-repository pages, a same-origin icon proxy with generated fallbacks, an “Add to Cloudstream” button that copies the repo URL, and a repository strip on the home page. |
 | **Private inner API** | The single-page app is powered by an internal JSON/media API under `/api/v1`. It is **not a public API service**: there is no documentation page, no OpenAPI spec, no CORS and no cross-origin access. Requests need either the signed page token embedded in the HTML shell or a server-signed, HttpOnly, `SameSite=Strict` session cookie; cross-site fetch metadata is rejected and requests are rate-limited per IP. |
 | **Hardening** | Strict CSP with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: same-origin`, locked-down `Permissions-Policy`, HSTS behind HTTPS, path-traversal protection and HTML escaping throughout. |
 
@@ -154,6 +155,7 @@ xstreamone/
 │   ├── index.mjs             Node entry point (PORT, HOST, XSTREAMONE_CATALOG, rate limits)
 │   ├── app.mjs               request handler: token/session gate, private API, proxies, static + SPA fallback
 │   ├── catalog.mjs           catalogue indexing, filtering, search, collections, stats, SRT→VTT
+│   ├── repos.mjs             source-repository feeds: fetch, cache, normalise Cloudstream providers
 │   └── data/
 │       ├── catalog.json      baked catalogue (240 films, ~390 KB)
 │       └── index.html        HTML shell (app.js shell, sprite, header/footer/bottom nav) — tokenised per response
@@ -165,14 +167,45 @@ xstreamone/
 │   ├── favicon.svg
 │   └── fonts/                self-hosted Anton + Inter (woff2)
 └── test/
-    └── api.test.mjs          47 Node tests against a fixture catalogue + mock Range upstream
+    └── api.test.mjs          53 Node tests against a fixture catalogue + mock Range upstream + mock repo feeds
 ```
 
 ### Routing
 
 Client-side routes handled by `public/app.js` (the server serves the shell from `server/data/index.html` for `/`, `/index.html` and every SPA route, including dotted film ids):
 
-`/` · `/movies` · `/movie/:id` · `/watch/:id` · `/watchlist` · anything else → 404 page.
+`/` · `/movies` · `/movie/:id` · `/watch/:id` · `/sources` · `/sources/:repo` · `/watchlist` · anything else → 404 page.
+
+---
+
+## Source repositories
+
+XstreamOne integrates three Cloudstream repositories so every provider they expose is browsable in one place:
+
+| Repo | Feed | What it adds |
+| --- | --- | --- |
+| **NetMirror** | `Sushan64/NetMirror-Extension` → `builds/Netflix.json` | Netflix, Prime Video and Disney+ Hotstar content in multiple languages |
+| **Phisher Repo** | `phisher98/cloudstream-extensions-phisher` → `builds/repo.json` | 100+ providers for movies, series, anime, cartoons and more |
+| **Mega Repository** | `self-similarity/MegaRepo` → `builds/repo.json` | One plugin that pulls in every repository at once |
+
+How it works:
+
+- `server/repos.mjs` fetches each repository manifest and its `plugins.json` lists **server-side** (the browser never talks to GitHub directly), caches the result in memory for six hours and normalises every provider: id, name, description, language + label, content types, status, version, authors, icon and repository URLs.
+- If an upstream feed fails, the previous snapshot keeps being served (marked `stale`) until the next successful refresh.
+- Provider icons are proxied through `/api/v1/repos/icons/:id` so images stay same-origin under the strict CSP; providers without a usable icon get a generated SVG monogram.
+- The front-end adds a **Sources** page (`/sources`) with repository cards, live search and repository / language / type / status filters, plus a per-repository page (`/sources/:repo`) and an “Add to Cloudstream” button that copies the repository JSON URL for pasting into the Cloudstream app.
+
+### Sources API (private, same-origin)
+
+| Route | Returns |
+| --- | --- |
+| `GET /api/v1/repos` | All three repositories with counts, languages and types |
+| `GET /api/v1/repos/providers?q=&repo=&lang=&type=&status=&limit=&page=` | Filtered, paginated provider list |
+| `GET /api/v1/repos/:key` | One repository with its full provider list |
+| `GET /api/v1/repos/icons/:id` | Provider icon (proxied, cached, SVG fallback) |
+| `GET /api/v1/home` | Now includes the repository summary under `repos` |
+
+All routes inherit the existing session/page-token gate, same-origin checks and per-IP rate limits.
 
 ---
 
