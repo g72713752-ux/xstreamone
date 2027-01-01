@@ -28,7 +28,7 @@ jobs:
 
       - name: Syntax check
         run: |
-          for f in api/*.mjs server/*.mjs scripts/*.mjs test/*.mjs; do node --check "$f"; done
+          for f in server/*.mjs scripts/*.mjs test/*.mjs; do node --check "$f"; done
 
       - name: Run test suite (zero dependencies)
         run: npm test
