@@ -20,6 +20,10 @@
   ],
   "rewrites": [
     {
+      "source": "/api/nm-edge",
+      "destination": "/api/nm-edge.mjs"
+    },
+    {
       "source": "/api",
       "destination": "/api/index.mjs"
     },
