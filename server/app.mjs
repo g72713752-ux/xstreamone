@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { loadCatalogFile, createCatalog, srtToVtt } from './catalog.mjs';
 import { createRepos } from './repos.mjs';
 import { createSources } from './sources.mjs';
+import { createPhisherSources, createMegaSources } from './sources-phisher.mjs';
 
 const VERSION = '1.0.0';
 const UA = 'XstreamOne/1.0 (+public-domain catalogue demo)';
@@ -94,6 +95,8 @@ export function createApp(options = {}) {
     reposTtlMs,
     // NetMirror content adapter: fetches real movies/shows server-side.
     sourcesFetchImpl = fetchImpl,
+    // Phisher Repo content adapters (AniPm, YTS): fetched server-side.
+    phisherFetchImpl = fetchImpl,
   } = options;
   if (!catalogPath) throw new Error('createApp requires catalogPath');
   if (!publicDir) throw new Error('createApp requires publicDir');
@@ -106,6 +109,8 @@ export function createApp(options = {}) {
   });
   repos.warm();
   const sources = createSources({ fetchImpl: sourcesFetchImpl, now });
+  const phisher = createPhisherSources({ fetchImpl: phisherFetchImpl, now });
+  const mega = createMegaSources({ netmirror: sources, phisher, now });
   const publicRoot = resolve(publicDir);
   const shellPath = resolve(templatePath);
   const redirectStreams = streamMode === 'redirect';
@@ -316,6 +321,8 @@ export function createApp(options = {}) {
   async function handlePoster(req, res, id) {
     let movie = catalog.rawMovie(id);
     let posterUrl = movie ? String(movie.poster || '') : '';
+    let posterReferer = '';
+    let posterTitle = '';
     if (!movie && id.startsWith('netmirror:')) {
       const parts = id.split(':');
       const ott = ['nf', 'pv', 'hs'].includes(parts[1]) ? parts[1] : 'nf';
@@ -326,14 +333,26 @@ export function createApp(options = {}) {
         // Serve the generated placeholder poster below.
       }
     }
+    if (!movie && id.startsWith('phisher:')) {
+      try {
+        const item = await phisher.movieById(id);
+        posterUrl = String(item.poster || '');
+        posterReferer = String(item.posterReferer || '');
+        posterTitle = String(item.title || '');
+      } catch {
+        // Serve the generated placeholder poster below.
+      }
+    }
     if (!movie && !posterUrl) return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
 
     let cached = posterCache.get(id);
     if (!cached) {
       if (posterUrl && /^https?:\/\//i.test(posterUrl)) {
         try {
+          const headers = { 'User-Agent': UA, Accept: 'image/*' };
+          if (posterReferer) headers.Referer = posterReferer;
           const upstream = await fetchImpl(posterUrl, {
-            headers: { 'User-Agent': UA, Accept: 'image/*' },
+            headers,
             redirect: 'follow',
             signal: AbortSignal.timeout(12000),
           });
@@ -349,7 +368,7 @@ export function createApp(options = {}) {
       if (!cached) {
         const svgSource = movie || {
           id,
-          title: String(id).split(':').filter(Boolean).pop() || 'NetMirror',
+          title: posterTitle || String(id).split(':').filter(Boolean).pop() || 'NetMirror',
           year: null,
           genres: [],
         };
@@ -531,6 +550,83 @@ export function createApp(options = {}) {
     sendBuffer(req, res, 200, cached.buf, cached.type, 'private, max-age=86400');
   }
 
+  async function shapeNetmirrorMovie(id) {
+    const parts = String(id).split(':');
+    const ott = ['nf', 'pv', 'hs'].includes(parts[1]) ? parts[1] : 'nf';
+    const rawId = parts.slice(2).join(':');
+    const item = await sources.detail(rawId, ott);
+    const eid = encodeURIComponent(item.rawId);
+    const posterSrc = item.poster ? `/api/v1/sources/image?u=${encodeURIComponent(item.poster)}` : '';
+    return {
+      id,
+      title: item.title,
+      year: item.year,
+      genres: item.genres,
+      runtime: item.runtime,
+      rating: item.rating,
+      downloads: 0,
+      poster: posterSrc,
+      backdrop: posterSrc,
+      sourceCount: 1,
+      hasSubtitles: false,
+      license: item.license,
+      synopsis: item.synopsis,
+      director: item.director,
+      sourceUrl: item.sourceUrl,
+      added: null,
+      kind: item.kind,
+      episodes: item.episodes,
+      seasons: item.seasons,
+      sources: [
+        {
+          label: 'HLS',
+          height: 0,
+          width: 0,
+          size: 0,
+          streamUrl: `/api/v1/sources/netmirror/stream/${eid}?ott=${encodeURIComponent(ott)}`,
+        },
+      ],
+      subtitles: [],
+      related: [],
+    };
+  }
+
+  async function shapePhisherMovie(id) {
+    const item = await phisher.movieById(id);
+    const posterSrc = item.poster ? `/api/v1/sources/image?u=${encodeURIComponent(item.poster)}` : '';
+    const backdropSrc = item.banner
+      ? `/api/v1/sources/image?u=${encodeURIComponent(item.banner)}`
+      : posterSrc;
+    const list = phisher.sourcesFor(item);
+    return {
+      id,
+      title: item.title,
+      year: item.year,
+      genres: item.genres || [],
+      runtime: item.runtime,
+      rating: item.rating,
+      downloads: 0,
+      poster: posterSrc,
+      backdrop: backdropSrc,
+      sourceCount: list.length,
+      hasSubtitles: false,
+      license: item.license,
+      synopsis: item.synopsis,
+      director: item.director,
+      sourceUrl: item.sourceUrl,
+      added: null,
+      kind: item.kind,
+      episodes: item.episodes || [],
+      seasons: item.seasons || [],
+      sources: list,
+      subtitles: [],
+      related: [],
+      provider: item.provider,
+      providerLabel: item.providerLabel,
+      playMode: item.provider === 'anipm' ? 'embed' : 'external',
+    };
+  }
+
   async function handleApi(req, res, url) {
     baseHeaders(res, req);
     const method = req.method || 'GET';
@@ -566,7 +662,7 @@ export function createApp(options = {}) {
     const isMedia =
       /^\/api\/v1\/movies\/[^/]+\/(stream|poster|subtitles\/\d+\.vtt)$/.test(pathname) ||
       /^\/api\/v1\/repos\/icons\/[^/]+$/.test(pathname) ||
-      /^\/api\/v1\/sources\/(netmirror\/(stream|hls|hls-seg)\/[^/]+|image)$/.test(pathname);
+      /^\/api\/v1\/sources\/(netmirror\/(stream|hls|hls-seg)\/[^/]+|image|phisher\/stream\/[^/]+\/[^/]+)$/.test(pathname);
     const rate = takeRateLimit(req, isMedia ? 'media' : 'api', isMedia ? mediaRateLimit : apiRateLimit);
     if (!rate.ok) {
       return sendError(req, res, 429, 'Too many requests', 'RATE_LIMITED', { 'Retry-After': String(rate.retryAfter) });
@@ -619,47 +715,18 @@ export function createApp(options = {}) {
       // NetMirror content ids (netmirror:<ott>:<id>) resolve through the
       // sources adapter and are shaped like catalogue movies.
       if (id.startsWith('netmirror:')) {
-        const parts = id.split(':');
-        const ott = ['nf', 'pv', 'hs'].includes(parts[1]) ? parts[1] : 'nf';
-        const rawId = parts.slice(2).join(':');
         try {
-          const item = await sources.detail(rawId, ott);
-          const eid = encodeURIComponent(item.rawId);
-          const posterSrc = item.poster ? `/api/v1/sources/image?u=${encodeURIComponent(item.poster)}` : '';
-          return sendJson(req, res, 200, {
-            id,
-            title: item.title,
-            year: item.year,
-            genres: item.genres,
-            runtime: item.runtime,
-            rating: item.rating,
-            downloads: 0,
-            poster: posterSrc,
-            backdrop: posterSrc,
-            sourceCount: 1,
-            hasSubtitles: false,
-            license: item.license,
-            synopsis: item.synopsis,
-            director: item.director,
-            sourceUrl: item.sourceUrl,
-            added: null,
-            kind: item.kind,
-            episodes: item.episodes,
-            seasons: item.seasons,
-            sources: [
-              {
-                label: 'HLS',
-                height: 0,
-                width: 0,
-                size: 0,
-                streamUrl: `/api/v1/sources/netmirror/stream/${eid}?ott=${encodeURIComponent(ott)}`,
-              },
-            ],
-            subtitles: [],
-            related: [],
-          });
+          return sendJson(req, res, 200, await shapeNetmirrorMovie(id));
         } catch {
           return sendError(req, res, 502, 'NetMirror details unavailable', 'SOURCE_UNAVAILABLE');
+        }
+      }
+      // Phisher Repo content ids (phisher:<provider>:<rawId>).
+      if (/^phisher:[a-z0-9]+:.+$/i.test(id)) {
+        try {
+          return sendJson(req, res, 200, await shapePhisherMovie(id));
+        } catch {
+          return sendError(req, res, 502, 'Phisher Repo details unavailable', 'SOURCE_UNAVAILABLE');
         }
       }
       return sendError(req, res, 404, 'Movie not found', 'MOVIE_NOT_FOUND');
@@ -822,6 +889,117 @@ export function createApp(options = {}) {
     }
     if (pathname === '/api/v1/sources/image') {
       return handleSourceImage(req, res, sp);
+    }
+
+    // ---- Phisher Repo content routes (AniPm, YTS — fetched server-side) ----
+    if (pathname === '/api/v1/sources/phisher/providers') {
+      return sendJson(req, res, 200, { providers: phisher.providers() });
+    }
+    if (pathname === '/api/v1/sources/phisher/home') {
+      const provider = String(sp.get('provider') || 'all').toLowerCase();
+      if (provider !== 'all' && !['anipm', 'yts'].includes(provider)) {
+        return sendError(req, res, 400, 'Unknown Phisher provider', 'BAD_REQUEST');
+      }
+      try {
+        return sendJson(
+          req,
+          res,
+          200,
+          await phisher.home({ provider, limit: clampInt(sp.get('limit'), 1, 48, 24) }),
+        );
+      } catch {
+        return sendError(req, res, 502, 'Phisher Repo feed unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    if (pathname === '/api/v1/sources/phisher/search') {
+      const q = String(sp.get('q') || '').trim();
+      if (!q) return sendError(req, res, 400, 'Missing required query parameter: q', 'MISSING_QUERY');
+      const provider = String(sp.get('provider') || 'all').toLowerCase();
+      if (provider !== 'all' && !['anipm', 'yts'].includes(provider)) {
+        return sendError(req, res, 400, 'Unknown Phisher provider', 'BAD_REQUEST');
+      }
+      try {
+        return sendJson(
+          req,
+          res,
+          200,
+          await phisher.search({ q, provider, limit: clampInt(sp.get('limit'), 1, 48, 24) }),
+        );
+      } catch {
+        return sendError(req, res, 502, 'Phisher Repo search unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/phisher\/movie\/([^/]+)\/([^/]+)$/);
+    if (m) {
+      const provider = safeDecode(m[1]);
+      const id = safeDecode(m[2]);
+      if (!provider || !id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      if (!['anipm', 'yts'].includes(provider)) {
+        return sendError(req, res, 400, 'Unknown Phisher provider', 'BAD_REQUEST');
+      }
+      try {
+        const item = await phisher.movie(provider, id);
+        return sendJson(req, res, 200, { ...item, sources: phisher.sourcesFor(item) });
+      } catch {
+        return sendError(req, res, 502, 'Phisher Repo details unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/phisher\/stream\/([^/]+)\/([^/]+)$/);
+    if (m) {
+      const provider = safeDecode(m[1]);
+      const id = safeDecode(m[2]);
+      if (!provider || !id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      if (!['anipm', 'yts'].includes(provider)) {
+        return sendError(req, res, 400, 'Unknown Phisher provider', 'BAD_REQUEST');
+      }
+      try {
+        const out = await phisher.stream(provider, id, {
+          ep: sp.get('ep'),
+          lang: sp.get('lang'),
+          hash: sp.get('hash'),
+        });
+        return sendJson(req, res, 200, { ok: true, ...out }, {}, 'no-store');
+      } catch {
+        return sendError(req, res, 502, 'Phisher Repo stream unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+
+    // ---- Mega Repository content routes (aggregates the backends above) ----
+    if (pathname === '/api/v1/sources/mega/home') {
+      try {
+        return sendJson(req, res, 200, await mega.home({ limit: clampInt(sp.get('limit'), 1, 48, 24) }));
+      } catch {
+        return sendError(req, res, 502, 'Mega Repository feed unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    if (pathname === '/api/v1/sources/mega/search') {
+      const q = String(sp.get('q') || '').trim();
+      if (!q) return sendError(req, res, 400, 'Missing required query parameter: q', 'MISSING_QUERY');
+      try {
+        return sendJson(req, res, 200, await mega.search({ q, limit: clampInt(sp.get('limit'), 1, 48, 24) }));
+      } catch {
+        return sendError(req, res, 502, 'Mega Repository search unavailable', 'SOURCE_UNAVAILABLE');
+      }
+    }
+    m = pathname.match(/^\/api\/v1\/sources\/mega\/movie\/([^/]+)$/);
+    if (m) {
+      const id = safeDecode(m[1]);
+      if (!id) return sendError(req, res, 400, 'Invalid source id', 'BAD_REQUEST');
+      if (id.startsWith('netmirror:')) {
+        try {
+          return sendJson(req, res, 200, await shapeNetmirrorMovie(id));
+        } catch {
+          return sendError(req, res, 502, 'Mega Repository details unavailable', 'SOURCE_UNAVAILABLE');
+        }
+      }
+      if (/^phisher:[a-z0-9]+:.+$/i.test(id)) {
+        try {
+          return sendJson(req, res, 200, await shapePhisherMovie(id));
+        } catch {
+          return sendError(req, res, 502, 'Mega Repository details unavailable', 'SOURCE_UNAVAILABLE');
+        }
+      }
+      return sendError(req, res, 404, 'Source item not found', 'SOURCE_NOT_FOUND');
     }
     return sendError(req, res, 404, `Unknown API route: ${pathname}`, 'NOT_FOUND');
   }

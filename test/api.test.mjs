@@ -1607,3 +1607,432 @@ describe('netmirror content API', () => {
     assert.match(res.headers.get('content-type'), /^image\/jpeg/);
   });
 });
+
+/* --------------------------------------------------------------------------
+   Phisher Repo (AniPm + YTS) and Mega Repository content API
+   -------------------------------------------------------------------------- */
+
+const PHISHER_JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(340, 5)]);
+const YTS_HASH_1080 = 'a'.repeat(40);
+const YTS_HASH_2160 = 'b'.repeat(40);
+
+const ANIPM_EPISODES = [
+  {
+    number: 1,
+    title: 'Enter Naruto',
+    thumbnail: '/api/anime/art/still/1/1',
+    sub: true,
+    dub: true,
+    runtimeSeconds: 1380,
+    aired: '2002-10-03',
+    routeId: 'naruto-1',
+  },
+  {
+    number: 2,
+    title: 'The Shadow Clone',
+    thumbnail: '',
+    sub: true,
+    dub: false,
+    runtimeSeconds: 1380,
+    aired: '2002-10-10',
+    routeId: 'naruto-2',
+  },
+];
+
+const ANIPM_ITEMS = [
+  {
+    id: 958,
+    source: 'settlar',
+    slug: 'naruto-eybxz',
+    title: 'Naruto',
+    native: 'ナルト',
+    poster: '/api/anime/cover?key=naruto',
+    banner: '/api/anime/cover?key=naruto-banner',
+    year: 2002,
+    score: 8.4,
+    rating: 'PG-13',
+    duration: 24,
+    status: 'Finished',
+    type: 'TV',
+    genres: ['Action', 'Adventure'],
+    studios: ['Pierrot'],
+    episodeCount: 2,
+    synopsis: 'A ninja story.',
+  },
+  {
+    id: 42,
+    source: 'settlar',
+    slug: 'mock-anime-movie',
+    title: 'Mock Anime Movie',
+    poster: '/api/anime/cover?key=movie',
+    banner: null,
+    year: 2024,
+    score: 7.9,
+    rating: 'PG',
+    duration: 98,
+    status: 'Finished',
+    type: 'Movie',
+    genres: ['Drama'],
+    studios: ['Mock Studio'],
+    episodeCount: 1,
+    synopsis: 'A movie.',
+  },
+];
+
+const YTS_MOVIES = [
+  {
+    id: 59301,
+    title: 'From the Ashes',
+    title_long: 'From the Ashes (2027)',
+    year: 2027,
+    rating: 6.4,
+    runtime: 110,
+    genres: ['Action', 'Thriller'],
+    summary: 'Ash story.',
+    large_cover_image: 'https://image.mock-yts.example/ashes.jpg',
+    background_image: 'https://image.mock-yts.example/ashes-bg.jpg',
+    url: 'https://yts.pw/movies/from-the-ashes-2027',
+    torrents: [
+      { url: 'https://yts.pw/torrent/ashes-1080.torrent', hash: YTS_HASH_1080, quality: '1080p', type: 'web', size_bytes: 2_000_000_000 },
+      { url: 'https://yts.pw/torrent/ashes-2160.torrent', hash: YTS_HASH_2160, quality: '2160p', type: 'bluray', size_bytes: 5_000_000_000 },
+    ],
+  },
+  {
+    id: 59302,
+    title: 'Second Mock',
+    title_long: 'Second Mock (2025)',
+    year: 2025,
+    rating: 7.1,
+    runtime: 95,
+    genres: ['Comedy'],
+    summary: 'Second story.',
+    large_cover_image: 'https://image.mock-yts.example/second.jpg',
+    background_image: 'https://image.mock-yts.example/second-bg.jpg',
+    url: 'https://yts.pw/movies/second-mock-2025',
+    torrents: [
+      { url: 'https://yts.pw/torrent/second-720.torrent', hash: 'c'.repeat(40), quality: '720p', type: 'web', size_bytes: 900_000_000 },
+    ],
+  },
+];
+
+function phisherJson(obj, status = 200) {
+  return new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+function phisherMockFetch(input) {
+  const url = String(input && input.url ? input.url : input);
+
+  // AniPm images
+  if (url.startsWith('https://ani.pm/api/anime/cover') || url.startsWith('https://image.mock-yts.example/')) {
+    return Promise.resolve(new Response(PHISHER_JPEG, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }));
+  }
+
+  // AniPm API
+  if (url.startsWith('https://ani.pm/api/anime/browse')) {
+    return Promise.resolve(phisherJson({ items: ANIPM_ITEMS, page: 1, lastPage: 1, total: ANIPM_ITEMS.length }));
+  }
+  if (url.startsWith('https://ani.pm/api/anime/search')) {
+    const q = (new URL(url).searchParams.get('q') || '').toLowerCase();
+    const items = ANIPM_ITEMS.filter((it) => it.title.toLowerCase().includes(q));
+    return Promise.resolve(phisherJson({ items }));
+  }
+  const seriesMatch = /^https:\/\/ani\.pm\/api\/anime\/series\/(\d+)\?routes=e4$/.exec(url);
+  if (seriesMatch) {
+    const id = Number(seriesMatch[1]);
+    if (id === 958) return Promise.resolve(phisherJson({ ...ANIPM_ITEMS[0], episodes: ANIPM_EPISODES }));
+    if (id === 42) return Promise.resolve(phisherJson({ ...ANIPM_ITEMS[1], episodes: [] }));
+    return Promise.resolve(phisherJson({ error: 'not found' }, 404));
+  }
+  const bootMatch = /^https:\/\/ani\.pm\/api\/anime\/playback-bootstrap\/settlar\/(\d+)\?ep=(\d+)&lang=(sub|dub)&backup=1$/.exec(url);
+  if (bootMatch) {
+    const id = bootMatch[1];
+    if (id === '958') {
+      return Promise.resolve(phisherJson({ settlarSelection: 'sel-958', core: { title: 'Naruto' } }));
+    }
+    if (id === '42') {
+      return Promise.resolve(phisherJson({ settlarSelection: '', backupEmbed: { url: 'https://embed.settlar.io/backup?x=1' } }));
+    }
+    return Promise.resolve(phisherJson({ settlarSelection: '' }));
+  }
+  if (url.startsWith('https://ani.pm/api/anime/settlar/session')) {
+    const sp = new URL(url).searchParams;
+    if (sp.get('selection') === 'sel-958') {
+      return Promise.resolve(
+        phisherJson({ embedUrl: 'https://embed.settlar.io/embed/v1?t=abc', expiresAt: 1999999999999, provider: 'settlar' }),
+      );
+    }
+    return Promise.resolve(phisherJson({ error: 'bad selection' }, 404));
+  }
+
+  // YTS API
+  if (url.startsWith('https://yts.bz/api/v2/list_movies.json')) {
+    const sp = new URL(url).searchParams;
+    const q = sp.get('query_term');
+    const limit = Number(sp.get('limit') || 20);
+    let movies = YTS_MOVIES;
+    if (q) movies = movies.filter((m) => m.title.toLowerCase().includes(q.toLowerCase()));
+    return Promise.resolve(
+      phisherJson({
+        status: 'ok',
+        data: { movie_count: movies.length, limit, page_number: 1, movies: movies.slice(0, limit) },
+      }),
+    );
+  }
+  const detailsMatch = /^https:\/\/yts\.bz\/api\/v2\/movie_details\.json\?movie_id=(\d+)&with_images=true&with_cast=true$/.exec(url);
+  if (detailsMatch) {
+    const movie = YTS_MOVIES.find((m) => String(m.id) === detailsMatch[1]);
+    if (!movie) return Promise.resolve(phisherJson({ status: 'error', data: { movie: null } }, 404));
+    return Promise.resolve(phisherJson({ status: 'ok', data: { movie } }));
+  }
+
+  return Promise.resolve(new Response('not found', { status: 404 }));
+}
+
+describe('phisher and mega content API', () => {
+  let phServer;
+  let phBase;
+  let phCookie;
+
+  function phGet(path, init = {}, cookie = phCookie) {
+    return apiFetch(path, init, phBase, cookie);
+  }
+
+  before(async () => {
+    const created = createApp({
+      catalogPath: catalogFixturePath,
+      publicDir: PUBLIC_DIR,
+      fetchImpl: phisherMockFetch,
+      reposFetchImpl: reposMockFetch,
+      sourcesFetchImpl: sourcesMockFetch,
+      phisherFetchImpl: phisherMockFetch,
+    });
+    phServer = created.server;
+    await new Promise((resolvePromise) => phServer.listen(0, '127.0.0.1', resolvePromise));
+    phBase = `http://127.0.0.1:${phServer.address().port}`;
+    const shell = await openPage(phBase);
+    phCookie = shell.cookie;
+  });
+
+  after(async () => {
+    await new Promise((resolvePromise) => phServer.close(resolvePromise));
+  });
+
+  test('Phisher routes stay behind the same-origin session gate', async () => {
+    const res = await phGet('/api/v1/sources/phisher/home', {}, '');
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).code, 'SESSION_REQUIRED');
+  });
+
+  test('GET /api/v1/sources/phisher/providers lists the wired providers', async () => {
+    const res = await phGet('/api/v1/sources/phisher/providers');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.providers.map((p) => p.key), ['anipm', 'yts']);
+  });
+
+  test('GET /api/v1/sources/phisher/home returns per-provider sections', async () => {
+    const res = await phGet('/api/v1/sources/phisher/home?limit=4');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.repo, 'phisher');
+    assert.deepEqual(body.sections.map((s) => s.key), ['anipm', 'yts']);
+    assert.equal(body.sections[0].items[0].id, 'phisher:anipm:958');
+    assert.equal(body.sections[1].items[0].id, 'phisher:yts:59301');
+    assert.equal(body.items.length, 4);
+    assert.deepEqual(body.items.slice(0, 2).map((i) => i.provider), ['anipm', 'yts']);
+    const movie = body.sections[0].items.find((i) => i.id === 'phisher:anipm:42');
+    assert.equal(movie.kind, 'movie');
+
+    const bad = await phGet('/api/v1/sources/phisher/home?provider=nope');
+    assert.equal(bad.status, 400);
+  });
+
+  test('GET /api/v1/sources/phisher/search fans out across providers', async () => {
+    const missing = await phGet('/api/v1/sources/phisher/search');
+    assert.equal(missing.status, 400);
+    assert.equal((await missing.json()).code, 'MISSING_QUERY');
+
+    const anime = await phGet('/api/v1/sources/phisher/search?q=naruto');
+    assert.equal(anime.status, 200);
+    const animeBody = await anime.json();
+    assert.equal(animeBody.items.length, 1);
+    assert.equal(animeBody.items[0].id, 'phisher:anipm:958');
+
+    const movie = await phGet('/api/v1/sources/phisher/search?q=ashes');
+    assert.equal(movie.status, 200);
+    const movieBody = await movie.json();
+    assert.equal(movieBody.items.length, 1);
+    assert.equal(movieBody.items[0].id, 'phisher:yts:59301');
+    assert.equal(movieBody.items[0].runtime, 6600);
+  });
+
+  test('AniPm movie detail expands episodes into embed sources', async () => {
+    const res = await phGet('/api/v1/sources/phisher/movie/anipm/958');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.id, 'phisher:anipm:958');
+    assert.equal(body.kind, 'series');
+    assert.equal(body.episodes.length, 2);
+    assert.deepEqual(
+      body.sources.map((s) => s.label),
+      ['EP 1 · SUB', 'EP 1 · DUB', 'EP 2 · SUB'],
+    );
+    assert.equal(body.sources[0].playMode, 'embed');
+    assert.equal(body.sources[0].streamUrl, '/api/v1/sources/phisher/stream/anipm/958?ep=1&lang=sub');
+    assert.equal(body.sources[1].streamUrl, '/api/v1/sources/phisher/stream/anipm/958?ep=1&lang=dub');
+
+    const movie = await phGet('/api/v1/sources/phisher/movie/anipm/42');
+    assert.equal(movie.status, 200);
+    const movieBody = await movie.json();
+    assert.equal(movieBody.kind, 'movie');
+    assert.deepEqual(movieBody.sources.map((s) => s.label), ['Movie · SUB']);
+  });
+
+  test('YTS movie detail expands torrents into external sources sorted by quality', async () => {
+    const res = await phGet('/api/v1/sources/phisher/movie/yts/59301');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.id, 'phisher:yts:59301');
+    assert.equal(body.kind, 'movie');
+    assert.deepEqual(body.sources.map((s) => s.label), ['2160p bluray', '1080p web']);
+    assert.equal(body.sources[0].playMode, 'external');
+    assert.ok(body.sources[0].streamUrl.startsWith('/api/v1/sources/phisher/stream/yts/59301?hash='));
+    assert.equal(body.sources[0].height, 2160);
+  });
+
+  test('AniPm stream resolves the Settlar embed session', async () => {
+    const res = await phGet('/api/v1/sources/phisher/stream/anipm/958?ep=1&lang=sub');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('cache-control'), /no-store/);
+    const body = await res.json();
+    assert.deepEqual(body, {
+      ok: true,
+      type: 'embed',
+      provider: 'anipm',
+      url: 'https://embed.settlar.io/embed/v1?t=abc',
+      expiresAt: 1999999999999,
+      episode: 1,
+      lang: 'sub',
+      title: 'Naruto',
+    });
+  });
+
+  test('AniPm stream falls back to backupEmbed when no selection is returned', async () => {
+    const res = await phGet('/api/v1/sources/phisher/stream/anipm/42');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.type, 'embed');
+    assert.equal(body.url, 'https://embed.settlar.io/backup?x=1');
+    assert.equal(body.episode, 1);
+    assert.equal(body.lang, 'sub');
+  });
+
+  test('AniPm stream fails closed on an unknown series id', async () => {
+    const res = await phGet('/api/v1/sources/phisher/stream/anipm/999');
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).code, 'SOURCE_UNAVAILABLE');
+  });
+
+  test('YTS stream builds a magnet link from the torrent hash', async () => {
+    const res = await phGet(`/api/v1/sources/phisher/stream/yts/59301?hash=${YTS_HASH_1080}`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.type, 'magnet');
+    assert.equal(body.provider, 'yts');
+    assert.ok(body.url.startsWith(`magnet:?xt=urn:btih:${YTS_HASH_1080.toUpperCase()}`));
+    assert.equal(body.torrentUrl, 'https://yts.pw/torrent/ashes-1080.torrent');
+    assert.equal(body.quality, '1080p');
+    assert.equal(body.size, 2_000_000_000);
+
+    const badHash = await phGet('/api/v1/sources/phisher/stream/yts/59301?hash=nothex');
+    assert.equal(badHash.status, 502);
+    const wrongHash = await phGet(`/api/v1/sources/phisher/stream/yts/59301?hash=${'f'.repeat(40)}`);
+    assert.equal(wrongHash.status, 502);
+  });
+
+  test('GET /api/v1/movies/:id resolves phisher ids into catalogue shape', async () => {
+    const anime = await phGet('/api/v1/movies/phisher%3Aanipm%3A958');
+    assert.equal(anime.status, 200);
+    const animeBody = await anime.json();
+    assert.equal(animeBody.id, 'phisher:anipm:958');
+    assert.equal(animeBody.provider, 'anipm');
+    assert.equal(animeBody.providerLabel, 'AniPm');
+    assert.equal(animeBody.playMode, 'embed');
+    assert.ok(animeBody.poster.startsWith('/api/v1/sources/image?u='));
+    assert.equal(animeBody.sources.length, 3);
+    assert.equal(animeBody.sources[0].playMode, 'embed');
+
+    const yts = await phGet('/api/v1/movies/phisher%3Ayts%3A59301');
+    assert.equal(yts.status, 200);
+    const ytsBody = await yts.json();
+    assert.equal(ytsBody.id, 'phisher:yts:59301');
+    assert.equal(ytsBody.provider, 'yts');
+    assert.equal(ytsBody.playMode, 'external');
+    assert.equal(ytsBody.sources[0].label, '2160p bluray');
+    assert.ok(ytsBody.backdrop.startsWith('/api/v1/sources/image?u='));
+
+    const unknown = await phGet('/api/v1/movies/phisher%3Aanipm%3A999');
+    assert.equal(unknown.status, 502);
+  });
+
+  test('phisher posters proxy through the movie poster route', async () => {
+    const res = await phGet('/api/v1/movies/phisher%3Aanipm%3A958/poster');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /^image\/jpeg/);
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.equal(buf[0], 0xff);
+    assert.equal(buf[1], 0xd8);
+  });
+
+  test('Mega Repository aggregates NetMirror and Phisher into one feed', async () => {
+    const res = await phGet('/api/v1/sources/mega/home?limit=6');
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.repo, 'mega');
+    assert.deepEqual(body.sections.map((s) => s.key), ['netmirror', 'phisher-anipm', 'phisher-yts']);
+    assert.equal(body.items.length, 6);
+    assert.deepEqual(
+      body.items.slice(0, 3).map((i) => i.repo),
+      ['netmirror', 'phisher', 'phisher'],
+    );
+    assert.ok(body.items.some((i) => i.id.startsWith('netmirror:nf:')));
+    assert.ok(body.items.some((i) => i.id === 'phisher:anipm:958'));
+    assert.ok(body.items.some((i) => i.id === 'phisher:yts:59301'));
+  });
+
+  test('Mega Repository search merges NetMirror and Phisher matches', async () => {
+    const missing = await phGet('/api/v1/sources/mega/search');
+    assert.equal(missing.status, 400);
+    assert.equal((await missing.json()).code, 'MISSING_QUERY');
+
+    const hero = await phGet('/api/v1/sources/mega/search?q=hero');
+    assert.equal(hero.status, 200);
+    const heroBody = await hero.json();
+    assert.equal(heroBody.items.length, 1);
+    assert.equal(heroBody.items[0].id, 'netmirror:nf:70000001');
+
+    const ashes = await phGet('/api/v1/sources/mega/search?q=ashes');
+    assert.equal(ashes.status, 200);
+    const ashesBody = await ashes.json();
+    assert.ok(ashesBody.items.some((i) => i.id === 'phisher:yts:59301'));
+  });
+
+  test('Mega Repository movie route resolves both source families', async () => {
+    const nm = await phGet('/api/v1/sources/mega/movie/netmirror%3Anf%3A70000001');
+    assert.equal(nm.status, 200);
+    const nmBody = await nm.json();
+    assert.equal(nmBody.id, 'netmirror:nf:70000001');
+    assert.equal(nmBody.sources[0].streamUrl, '/api/v1/sources/netmirror/stream/70000001?ott=nf');
+
+    const ph = await phGet('/api/v1/sources/mega/movie/phisher%3Aanipm%3A958');
+    assert.equal(ph.status, 200);
+    const phBody = await ph.json();
+    assert.equal(phBody.id, 'phisher:anipm:958');
+    assert.equal(phBody.playMode, 'embed');
+
+    const missing = await phGet('/api/v1/sources/mega/movie/bogus');
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).code, 'SOURCE_NOT_FOUND');
+  });
+});

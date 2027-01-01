@@ -112,6 +112,9 @@ export function initPlayer({ movie, root, addCleanup }) {
   let dragRatio = 0;
   let lastKnownTime = 0;
   let errorNotified = false;
+  let externalPanel = null;
+  let externalUrl = '';
+  let externalSeq = 0;
   const failedSources = new Set();
 
   const initial = getProgress(movie.id);
@@ -439,6 +442,12 @@ export function initPlayer({ movie, root, addCleanup }) {
   }
 
   function togglePlay() {
+    if (shell.classList.contains('external-mode')) {
+      if (externalUrl) openExternal();
+      else toast('Resolving the stream…');
+      wake();
+      return;
+    }
     if (video.paused || video.ended) play();
     else pause();
     wake();
@@ -476,9 +485,135 @@ export function initPlayer({ movie, root, addCleanup }) {
     });
   }
 
+  function isExternalSource(s) {
+    return Boolean(s && (s.playMode === 'embed' || s.playMode === 'external' || s.playMode === 'magnet'));
+  }
+
+  function ensureExternalPanel() {
+    if (externalPanel) return externalPanel;
+    const el = document.createElement('div');
+    el.className = 'p-external';
+    el.id = 'p-external';
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-live', 'polite');
+    el.innerHTML = `<div class="p-external-kicker"></div>
+      <h3 class="p-external-title"></h3>
+      <p class="p-external-msg"></p>
+      <div class="p-external-actions">
+        <a class="btn btn-play btn-sm" id="p-external-open" target="_blank" rel="noopener" hidden></a>
+      </div>
+      <p class="p-external-note"></p>`;
+    shell.appendChild(el);
+    externalPanel = el;
+    return el;
+  }
+
+  // External sources (AniPm embed sessions, YTS magnet links) cannot play in
+  // the <video> element: the provider embed forbids iframing and torrents are
+  // handed to the OS. The player resolves the source route to a URL and hands
+  // it to a new tab / torrent client.
+  function openExternal() {
+    if (!externalUrl) return;
+    const a = document.createElement('a');
+    a.href = externalUrl;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function hideExternalMode() {
+    externalSeq++;
+    externalUrl = '';
+    shell.classList.remove('external-mode');
+  }
+
+  async function showExternalSource(s) {
+    if (hlsInstance) {
+      try {
+        hlsInstance.destroy();
+      } catch {
+        // ignore
+      }
+      hlsInstance = null;
+    }
+    try {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      // ignore
+    }
+    shell.classList.add('external-mode');
+    shell.classList.remove('has-error', 'ended', 'is-playing', 'buffering', 'idle');
+    shell.classList.add('buffering');
+    externalUrl = '';
+    const panel = ensureExternalPanel();
+    const kicker = panel.querySelector('.p-external-kicker');
+    const titleEl = panel.querySelector('.p-external-title');
+    const msg = panel.querySelector('.p-external-msg');
+    const openLink = panel.querySelector('#p-external-open');
+    const note = panel.querySelector('.p-external-note');
+    panel.classList.remove('has-error');
+    externalSeq++;
+    const mySeq = externalSeq;
+    kicker.textContent = s.playMode === 'embed' ? 'External player' : 'External source';
+    titleEl.textContent = s.label || movie.title;
+    msg.textContent = 'Resolving the stream…';
+    note.textContent = '';
+    openLink.hidden = true;
+    openLink.removeAttribute('href');
+    try {
+      const res = await fetch(withToken(s.streamUrl), {
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const data = await res.json().catch(() => null);
+      if (destroyed || mySeq !== externalSeq) return;
+      if (!res.ok || !data || !data.url) throw new Error((data && data.error) || 'Stream unavailable');
+      externalUrl = String(data.url);
+      const kind = String(data.type || 'external');
+      if (kind === 'embed') {
+        msg.textContent = 'This provider plays in its own secure player. Open it in a new tab to start watching.';
+        openLink.innerHTML = `${icon('external')} Open player`;
+        note.textContent = 'Opens on the provider’s site in a new tab — XstreamOne stays open here.';
+      } else if (kind === 'magnet') {
+        const bits = [data.quality, data.size ? fmtSize(data.size) : ''].filter(Boolean).join(' · ');
+        msg.textContent = `Magnet link ready${bits ? ` — ${bits}` : ''}. Open it in your torrent client to download.`;
+        openLink.innerHTML = `${icon('external')} Open magnet link`;
+        note.textContent = 'Your browser hands magnet links to the torrent client installed on this device.';
+      } else {
+        msg.textContent = 'This source opens on the provider’s site.';
+        openLink.innerHTML = `${icon('external')} Open source`;
+        note.textContent = '';
+      }
+      openLink.href = externalUrl;
+      openLink.hidden = false;
+      shell.classList.remove('buffering');
+      wake(true);
+    } catch {
+      if (destroyed || mySeq !== externalSeq) return;
+      shell.classList.remove('buffering');
+      panel.classList.add('has-error');
+      msg.textContent = 'The provider did not return a playable link. Try again in a moment.';
+      openLink.hidden = true;
+      note.innerHTML = '<button type="button" class="btn btn-ghost btn-sm" id="p-external-retry">Retry</button>';
+      const retryBtn = note.querySelector('#p-external-retry');
+      if (retryBtn) {
+        retryBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          loadSource(sourceIndex, { startAt: 0, autoplay: false });
+        });
+      }
+    }
+  }
+
   // NetMirror streams are HLS (m3u8). Safari plays them natively; other
   // browsers get hls.js (vendored, same-origin) so every source stays playable.
   async function attachSource(url) {
+    shell.classList.remove('external-mode');
     if (hlsInstance) {
       try {
         hlsInstance.destroy();
@@ -526,6 +661,11 @@ export function initPlayer({ movie, root, addCleanup }) {
     shell.classList.remove('has-error', 'ended');
     shell.classList.add('buffering');
     updateSourceLabel();
+    if (isExternalSource(s)) {
+      showExternalSource(s);
+      return;
+    }
+    hideExternalMode();
     attachSource(withToken(s.streamUrl));
   }
 
@@ -919,6 +1059,7 @@ export function initPlayer({ movie, root, addCleanup }) {
   shell.addEventListener('click', (e) => {
     if (menuMode && !e.target.closest('.p-menu, #p-settings, #p-cc')) closeMenu();
     if (e.target.closest(INTERACTIVE)) return;
+    if (shell.classList.contains('external-mode')) return;
     togglePlay();
   });
 
@@ -1040,6 +1181,8 @@ export function initPlayer({ movie, root, addCleanup }) {
     if (destroyed) return;
     saveProgress();
     destroyed = true;
+    externalSeq++;
+    externalUrl = '';
     if (hlsInstance) {
       try {
         hlsInstance.destroy();
