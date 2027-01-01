@@ -824,6 +824,25 @@ describe('API protection', () => {
     assert.equal((await res.json()).code, 'CROSS_ORIGIN_BLOCKED');
   });
 
+  test('serverless instances sharing SESSION_SECRET accept each other’s tokens and cookies', async () => {
+    const a = createApp({ catalogPath: catalogFixturePath, publicDir: PUBLIC_DIR, sessionSecret: 'shared-test-secret' });
+    const b = createApp({ catalogPath: catalogFixturePath, publicDir: PUBLIC_DIR, sessionSecret: 'shared-test-secret' });
+    const c = createApp({ catalogPath: catalogFixturePath, publicDir: PUBLIC_DIR, sessionSecret: 'different-secret' });
+    await Promise.all([a, b, c].map((x) => new Promise((r) => x.server.listen(0, '127.0.0.1', r))));
+    const urls = [a, b, c].map((x) => `http://127.0.0.1:${x.server.address().port}`);
+    try {
+      const shell = await openPage(urls[0]);
+      const viaToken = await fetch(`${urls[1]}/api/v1/health`, { headers: { 'X-Xso-Token': shell.token } });
+      assert.equal(viaToken.status, 200);
+      const viaCookie = await fetch(`${urls[1]}/api/v1/health`, { headers: { Cookie: shell.cookie } });
+      assert.equal(viaCookie.status, 200);
+      const foreign = await fetch(`${urls[2]}/api/v1/health`, { headers: { 'X-Xso-Token': shell.token, Cookie: shell.cookie } });
+      assert.equal(foreign.status, 401);
+    } finally {
+      await Promise.all([a, b, c].map((x) => new Promise((r) => x.server.close(r))));
+    }
+  });
+
   test('forged or tampered session cookies are rejected', async () => {
     for (const cookie of ['xso_session=1.bad', 'xso_session=not-a-token', 'xso_session=.', `xso_session=${sessionCookie.split('=')[1]}x`]) {
       const res = await apiFetch('/api/v1/health', { headers: { Cookie: cookie } });

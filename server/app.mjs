@@ -84,6 +84,7 @@ export function createApp(options = {}) {
     // stream routes answer with a 302 to the archive.org CDN instead; locally
     // (and on any long-running Node host) streams are proxied same-origin.
     streamMode = process.env.XSTREAMONE_STREAM_MODE || (process.env.VERCEL ? 'redirect' : 'proxy'),
+    sessionSecret: configuredSecret,
   } = options;
   if (!catalogPath) throw new Error('createApp requires catalogPath');
   if (!publicDir) throw new Error('createApp requires publicDir');
@@ -95,7 +96,15 @@ export function createApp(options = {}) {
   const posterCache = new Map();
   const vttCache = new Map();
   const startedAt = now();
-  const sessionSecret = randomBytes(32);
+  // Every serverless instance must validate the same page tokens and cookies,
+  // so on Vercel (or wherever SESSION_SECRET is set) the signing key is stable
+  // for the deployment instead of random per process. The token is handed to
+  // any visitor in the HTML shell, so it is a same-origin gate rather than a
+  // secret; cross-site metadata checks and rate limits remain the real walls.
+  const vercelKey = process.env.VERCEL
+    ? `xstreamone-vercel:${process.env.VERCEL_URL || ''}|${process.env.VERCEL_GIT_COMMIT_SHA || ''}|${process.env.VERCEL_ENV || ''}`
+    : '';
+  const sessionSecret = configuredSecret || process.env.SESSION_SECRET || vercelKey || randomBytes(32);
   const apiRateLimit = Number.isFinite(rateLimits.api) ? rateLimits.api : 900;
   const mediaRateLimit = Number.isFinite(rateLimits.media) ? rateLimits.media : 2400;
   const rateBuckets = new Map();

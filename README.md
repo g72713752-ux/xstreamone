@@ -53,6 +53,7 @@ npm run start:daemon           # same server, auto-restarted if it exits (logs i
 | `API_RATE_LIMIT` | `900` | Maximum JSON API requests per minute per IP (0 disables). |
 | `MEDIA_RATE_LIMIT` | `2400` | Maximum stream/poster/subtitle proxy requests per minute per IP (0 disables). |
 | `PUBLIC_ORIGIN` | — | Optional public origin (e.g. `https://movies.example.com`) for deployments behind a proxy that rewrites `Host` and does not send `X-Forwarded-Host`. |
+| `SESSION_SECRET` | random per process; auto-derived on Vercel | Key used to sign page tokens and session cookies. Set the same value on every process/instance when self-hosting behind a load balancer. On Vercel it is derived automatically from the deployment (`VERCEL_URL` + commit SHA + environment), so all Function instances of a deployment agree and rotating a deployment rotates the key. |
 
 ```bash
 PORT=8080 npm start
@@ -70,6 +71,7 @@ The repository is a zero-build Vercel project; the included `vercel.json` wires 
 - **Static assets** in `public/` (`app.js`, `core.js`, `player.js`, `styles.css`, fonts, favicon) are served straight from Vercel's CDN.
 - **Everything else** — `/`, extension-less page routes such as `/movies`, `/movie/:id`, `/watch/:id` (including dotted ids like `Night.Of.The.Living.Dead_1080p`), and all of `/api` + `/api/*` — is rewritten to the single Function at `api/index.mjs`. Missing files still return 404. `/index.html` redirects to `/`.
 - **HTML shell & catalogue live in `server/data/`** (`index.html`, `catalog.json`), not in `public/`, and ship with the Function via `functions["api/index.mjs"].includeFiles`. That guarantees every page passes through the Function and gets a fresh signed page token and session cookie; the CDN can never serve an un-tokenised shell.
+- **Multi-instance safe**: the token/cookie signing key is derived deterministically from the deployment (`VERCEL_URL` + commit SHA + environment, or an explicit `SESSION_SECRET`), so a token issued by one Function instance is accepted by every other instance and cold start of that deployment.
 - **Streaming on Vercel**: because a serverless Function cannot proxy a 90-minute film reliably, `/api/v1/movies/:id/stream` answers `302` to the archive.org CDN (`XSTREAMONE_STREAM_MODE=redirect`, automatic when `VERCEL=1`). archive.org supports HTTP Range natively, so playback, seeking and quality switching keep working; posters, subtitles and all JSON stay same-origin through the Function. Locally and on any long-running Node host the identical route proxies the stream byte-for-byte.
 - **Headers & CSP** for both the CDN files and the Function come from `vercel.json` (`headers`), matching the Node server: frame denial, CORP/COOP `same-origin`, `Referrer-Policy: same-origin`, HSTS and a CSP whose `media-src` additionally allows `https://archive.org` and `https://*.archive.org` for redirect-mode playback.
 - **Environment variables** from the table above (for example `API_RATE_LIMIT`, `XSTREAMONE_CATALOG`) can be set in the Vercel project settings.
@@ -161,7 +163,7 @@ xstreamone/
 │   ├── favicon.svg
 │   └── fonts/                self-hosted Anton + Inter (woff2)
 └── test/
-    └── api.test.mjs          46 Node tests against a fixture catalogue + mock Range upstream
+    └── api.test.mjs          47 Node tests against a fixture catalogue + mock Range upstream
 ```
 
 ### Routing
@@ -202,12 +204,12 @@ Catalogue snapshots can drift as archive items change; if a stream or poster goe
 npm test
 ```
 
-`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the XstreamOne app backed by a fixture catalogue. It covers **46 tests**:
+`test/api.test.mjs` uses Node's built-in test runner and starts two throwaway servers: a mock Internet Archive upstream (with real Range handling, redirects, failing endpoints and a 300 KB deterministic video buffer) and the XstreamOne app backed by a fixture catalogue. It covers **47 tests**:
 
 - **SRT→WebVTT** — commas, short fractions, missing hours, BOM/CRLF, pass-through.
 - **Catalogue API** — health, summary shape, pagination/clamping, every filter and sort, search relevance, `/search` validation, detail/related/404s, genres, years, collections (including hiding sparse shelves), home feed, random, stats and licence breakdown.
 - **Playback endpoints** — full stream proxying, `Range` → `206` with exact bytes/headers, upstream Range forwarding, redirects, suffix/open-ended ranges, `HEAD`, `404`/`502` error paths, poster upstream + SVG fallback caching, subtitle conversion and caching, upstream subtitle failure, and Vercel-style `redirect` stream mode (`302` to the archive source without proxying).
-- **API protection** — session cookie attributes (HttpOnly, SameSite=Strict, Secure behind HTTPS), page token embedded in the HTML shell and accepted via header or `?xso_token=` without cookies, signed-token/cookie tampering rejection (a cookie value is not accepted as a page token), cross-site and foreign-origin blocking, host-rewriting proxy support via `Sec-Fetch-Site` and via the page token, `SameSite=None; Secure` cookies for cross-site iframes, no CORS headers, GET/HEAD only, removal of the public OpenAPI route, per-IP rate limiting with `Retry-After`.
+- **API protection** — session cookie attributes (HttpOnly, SameSite=Strict, Secure behind HTTPS), page token embedded in the HTML shell and accepted via header or `?xso_token=` without cookies, signed-token/cookie tampering rejection (a cookie value is not accepted as a page token), cross-site and foreign-origin blocking, host-rewriting proxy support via `Sec-Fetch-Site` and via the page token, `SameSite=None; Secure` cookies for cross-site iframes, multi-instance shared `SESSION_SECRET` acceptance (and rejection across different secrets), no CORS headers, GET/HEAD only, removal of the public OpenAPI route, per-IP rate limiting with `Retry-After`.
 - **API surface** — private `/api` index, unknown routes, malformed percent-encoding, gzip compression.
 - **Web app & static files** — index shell and security headers (CSP, CORP, COOP, frame denial, permissions policy, HSTS over HTTPS), MIME types for modules/CSS/fonts, SPA fallback routes (including dotted film ids such as `Night.Of.The.Living.Dead_1080p`), missing-asset 404s, path-traversal protection, gzip for HTML/JS, `HEAD`.
 - **Vercel Function entrypoint** — `api/index.mjs` serves the tokenised shell for `/` and SPA routes, gates the API, handles the `/api/index.mjs` rewrite-destination fallback, and answers stream routes with a `302` to archive.org.
