@@ -127,6 +127,9 @@ export function initPlayer({ movie, root, addCleanup }) {
   let externalPanel = null;
   let externalUrl = '';
   let externalSeq = 0;
+  let iframeLayer = null;
+  let iframeEl = null;
+  let iframeSeq = 0;
   const failedSources = new Set();
 
   const initial = getProgress(movie.id);
@@ -454,6 +457,7 @@ export function initPlayer({ movie, root, addCleanup }) {
   }
 
   function togglePlay() {
+    if (shell.classList.contains('iframe-mode')) return;
     if (shell.classList.contains('external-mode')) {
       if (externalUrl) openExternal();
       else toast('Resolving the stream…');
@@ -546,8 +550,90 @@ export function initPlayer({ movie, root, addCleanup }) {
     }
   }
 
+  function isIframeSource(s) {
+    return Boolean(s && s.playMode === 'iframe' && /^https:\/\//i.test(String(s.streamUrl || '')));
+  }
+
   function isExternalSource(s) {
     return Boolean(s && (s.playMode === 'embed' || s.playMode === 'external' || s.playMode === 'magnet'));
+  }
+
+  function ensureIframeLayer() {
+    if (iframeLayer) return iframeLayer;
+    const wrap = document.createElement('div');
+    wrap.className = 'p-iframe';
+    wrap.id = 'p-iframe';
+    wrap.innerHTML = `<iframe id="p-iframe-el" title="Backup video player" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+      <button type="button" class="p-iframe-open p-iframe-sources" id="p-iframe-sources" hidden>Change source</button>
+      <a class="p-iframe-open" id="p-iframe-open" target="_blank" rel="noopener">Open in new tab</a>`;
+    shell.appendChild(wrap);
+    iframeLayer = wrap;
+    iframeEl = wrap.querySelector('iframe');
+    const sourcesBtn = wrap.querySelector('#p-iframe-sources');
+    if (sourcesBtn) {
+      sourcesBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openMenu('settings');
+      });
+    }
+    return wrap;
+  }
+
+  function hideIframeMode() {
+    if (!shell.classList.contains('iframe-mode') && !iframeEl) return;
+    iframeSeq++;
+    shell.classList.remove('iframe-mode');
+    if (iframeEl) {
+      try {
+        iframeEl.src = 'about:blank';
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // Backup sources are third-party embed players (resolved server-side when a
+  // YoMovies page has no direct MP4 links). They run inside the same player
+  // shell so the watch page stays self-contained, with a new-tab escape hatch.
+  function showIframeSource(s) {
+    hideExternalMode();
+    hideIframeMode();
+    if (hlsInstance) {
+      try {
+        hlsInstance.destroy();
+      } catch {
+        // ignore
+      }
+      hlsInstance = null;
+    }
+    if (hlsBlobUrl) {
+      try {
+        URL.revokeObjectURL(hlsBlobUrl);
+      } catch {
+        // ignore
+      }
+      hlsBlobUrl = '';
+    }
+    try {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      // ignore
+    }
+    shell.classList.remove('has-error', 'ended', 'is-playing', 'buffering', 'idle');
+    shell.classList.add('iframe-mode');
+    const wrap = ensureIframeLayer();
+    const link = wrap.querySelector('#p-iframe-open');
+    if (link) link.href = s.streamUrl;
+    const sourcesBtn = wrap.querySelector('#p-iframe-sources');
+    if (sourcesBtn) sourcesBtn.hidden = sources.length <= 1;
+    if (iframeEl) {
+      iframeEl.title = `${movie.title} — backup player`;
+      if (iframeEl.src !== s.streamUrl) iframeEl.src = s.streamUrl;
+    }
+    iframeSeq = attachSeq + 1;
+    updateSourceLabel();
   }
 
   function ensureExternalPanel() {
@@ -591,6 +677,7 @@ export function initPlayer({ movie, root, addCleanup }) {
   }
 
   async function showExternalSource(s) {
+    hideIframeMode();
     if (hlsInstance) {
       try {
         hlsInstance.destroy();
@@ -808,6 +895,11 @@ export function initPlayer({ movie, root, addCleanup }) {
     shell.classList.remove('has-error', 'ended');
     shell.classList.add('buffering');
     updateSourceLabel();
+    if (isIframeSource(s)) {
+      showIframeSource(s);
+      return;
+    }
+    hideIframeMode();
     if (isExternalSource(s)) {
       showExternalSource(s);
       return;
@@ -822,7 +914,7 @@ export function initPlayer({ movie, root, addCleanup }) {
 
   function switchSource(index) {
     if (index === sourceIndex) return;
-    const wasPlaying = !video.paused && !video.ended && !shell.classList.contains('has-error');
+    const wasPlaying = shell.classList.contains('iframe-mode') || (!video.paused && !video.ended && !shell.classList.contains('has-error'));
     failedSources.delete(index);
     loadSource(index, { startAt: currentPlaybackTime(), autoplay: wasPlaying });
   }
@@ -1194,14 +1286,14 @@ export function initPlayer({ movie, root, addCleanup }) {
   const INTERACTIVE = 'button, a, input, select, .p-menu, .p-bottom, .p-top, .p-endscreen, .p-error';
 
   shell.addEventListener('click', (e) => {
-    if (menuMode && !e.target.closest('.p-menu, #p-settings, #p-cc')) closeMenu();
+    if (menuMode && !e.target.closest('.p-menu, #p-settings, #p-cc, #p-iframe-sources')) closeMenu();
     if (e.target.closest(INTERACTIVE)) return;
-    if (shell.classList.contains('external-mode')) return;
+    if (shell.classList.contains('external-mode') || shell.classList.contains('iframe-mode')) return;
     togglePlay();
   });
 
   shell.addEventListener('dblclick', (e) => {
-    if (e.target.closest(INTERACTIVE)) return;
+    if (e.target.closest(INTERACTIVE) || shell.classList.contains('iframe-mode')) return;
     toggleFs();
   });
 
@@ -1223,6 +1315,14 @@ export function initPlayer({ movie, root, addCleanup }) {
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
     // Only respond while this watch page is actually on screen.
     if (!document.body.contains(shell)) return;
+    if (shell.classList.contains('iframe-mode')) {
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        toggleFs();
+        wake();
+      }
+      return;
+    }
 
     switch (e.key) {
       case ' ':
@@ -1320,6 +1420,7 @@ export function initPlayer({ movie, root, addCleanup }) {
     destroyed = true;
     externalSeq++;
     externalUrl = '';
+    hideIframeMode();
     if (hlsInstance) {
       try {
         hlsInstance.destroy();

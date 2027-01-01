@@ -20,6 +20,10 @@ const DETAIL_TTL_MS = 60 * 60 * 1000;
 const STREAM_TTL_MS = 10 * 60 * 1000;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
 const YMDL_BASE = 'https://ymdl.store';
+const IMDB_SUGGEST_BASE = 'https://v2.sg.media-imdb.com/suggestion';
+const EMBED_BASE = 'https://vidsrc.si/embed';
+const FALLBACK_TTL_MS = 12 * 60 * 60 * 1000;
+const FALLBACK_MISS_TTL_MS = 10 * 60 * 1000;
 
 export const YOMOVIES_BASES = ['https://yomovies2.lat', 'https://yomovie.casa'];
 // Requested domains; they stay in the list so they are tried first the day
@@ -85,6 +89,33 @@ function parseDurationMinutes(value) {
   const m = /(\d+)\s*m/i.exec(s);
   const total = (h ? Number(h[1]) * 60 : 0) + (m ? Number(m[1]) : 0);
   return total || 0;
+}
+
+function normalizeTitle(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function titleMatchScore(queryTitle, candidateTitle) {
+  const q = normalizeTitle(queryTitle);
+  const c = normalizeTitle(candidateTitle);
+  if (!q || !c) return 0;
+  if (q === c) return 100;
+  const qc = q.replace(/\s+/g, '');
+  const cc = c.replace(/\s+/g, '');
+  if (qc === cc) return 96;
+  if (cc.startsWith(qc) || qc.startsWith(cc)) return 84;
+  const qTokens = q.split(' ');
+  const cTokens = new Set(c.split(' '));
+  const common = qTokens.filter((t) => cTokens.has(t)).length;
+  let score = Math.round((common / Math.max(qTokens.length, cTokens.size)) * 70);
+  if (qc.includes(cc) || cc.includes(qc)) score = Math.max(score, 82);
+  return score;
 }
 
 function parseSizeBytes(text) {
@@ -259,6 +290,8 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
   const searchCache = new Map();
   const detailCache = new Map();
   const streamCache = new Map();
+  const imdbCache = new Map();
+  const fallbackCache = new Map();
   let activeBase = '';
   let activeBaseAt = 0;
 
@@ -398,7 +431,9 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
     const director =
       personNames(movieLd.director).join(', ') || info.get('director') || '';
     const cast = personNames(movieLd.actor);
-    const runtime = parseDurationMinutes(movieLd.duration) || parseDurationMinutes(info.get('runtime') || '');
+    // Schema/table runtimes arrive as minutes; the API and player count seconds.
+    const runtimeMinutes = parseDurationMinutes(movieLd.duration) || parseDurationMinutes(info.get('runtime') || '');
+    const runtime = runtimeMinutes * 60;
     const language = String(movieLd.inLanguage || info.get('language') || '').trim();
     const posterLd = typeof movieLd.image === 'string'
       ? movieLd.image
@@ -517,6 +552,89 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
     return value;
   }
 
+  // Some YoMovies pages have no ymdl rows yet (or their signed CDN copy dies).
+  // Match the title/year against IMDb's public suggestion feed and add an
+  // embeddable fallback player so every catalogue page still has a playable
+  // source. Titles with direct MP4 variants keep those first; the fallback is
+  // the last item in the source menu and the auto-fallback on player failure.
+  async function findImdbId({ title, year, kind = 'movie' }) {
+    const clean = normalizeTitle(title);
+    if (!clean) return '';
+    const key = `${kind}:${clean}:${Number(year) || ''}`;
+    const cached = imdbCache.get(key);
+    if (cached && now() - cached.at < FALLBACK_TTL_MS) return cached.value;
+    let value = '';
+    try {
+      const letter = clean.replace(/[^a-z0-9]/g, '').charAt(0) || 'x';
+      const url = `${IMDB_SUGGEST_BASE}/${letter}/${encodeURIComponent(clean)}.json`;
+      const res = await fetchImpl(url, {
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res || !res.ok) throw new Error(`IMDb suggestions HTTP ${res ? res.status : 'none'}`);
+      const data = await res.json();
+      const wantedSeries = kind === 'series';
+      let bestId = '';
+      let bestScore = 0;
+      for (const row of Array.isArray(data && data.d) ? data.d : []) {
+        const id = String((row && row.id) || '');
+        if (!/^tt\d{5,}$/.test(id)) continue;
+        const qid = String((row && row.qid) || '');
+        const kindBonus = wantedSeries
+          ? (/tvSeries|tvMiniSeries/i.test(qid) ? 4 : 0)
+          : (/movie|tvMovie/i.test(qid) ? 4 : 0);
+        const titleScore = titleMatchScore(clean, row.l);
+        if (titleScore < 55) continue;
+        let yearBonus = 0;
+        const candidateYear = Number.parseInt(String(row.y || ''), 10) || null;
+        if (year && candidateYear) {
+          const diff = Math.abs(Number(year) - candidateYear);
+          if (diff === 0) yearBonus = 18;
+          else if (diff === 1) yearBonus = 6;
+          else if (diff > 2) yearBonus = -28;
+        }
+        const score = titleScore + yearBonus + kindBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestId = id;
+        }
+      }
+      if (bestScore >= 70) value = bestId;
+    } catch {
+      value = '';
+    }
+    cacheSet(imdbCache, key, { at: now(), value }, 600);
+    return value;
+  }
+
+  async function fallbackSource(item) {
+    if (!item) return null;
+    const slug = String(item.rawId || item.id || item.title || '');
+    if (!slug) return null;
+    const cached = fallbackCache.get(slug);
+    if (cached && now() - cached.at < (cached.value ? FALLBACK_TTL_MS : FALLBACK_MISS_TTL_MS)) return cached.value;
+    let value = null;
+    try {
+      const kind = item.kind === 'series' ? 'series' : 'movie';
+      const imdbId = await findImdbId({ title: item.title, year: item.year, kind });
+      if (imdbId) {
+        value = {
+          label: 'Backup player',
+          height: 0,
+          width: 0,
+          size: 0,
+          playMode: 'iframe',
+          provider: 'vidsrc',
+          streamUrl: `${EMBED_BASE}/${kind}/${imdbId}`,
+        };
+      }
+    } catch {
+      value = null;
+    }
+    cacheSet(fallbackCache, slug, { at: now(), value }, 400);
+    return value;
+  }
+
   return {
     provider: () => YOMOVIES_PROVIDER,
     bases: () => ({ aliases: YOMOVIES_ALIASES, bases: YOMOVIES_BASES }),
@@ -525,6 +643,7 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
     movie,
     movieById,
     sourcesFor,
+    fallbackSource,
     resolveStream,
   };
 }

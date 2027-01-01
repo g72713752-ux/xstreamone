@@ -1006,6 +1006,7 @@ describe('web app & static files', () => {
     const csp = res.headers.get('content-security-policy');
     assert.match(csp, /default-src 'self'/);
     assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /frame-src 'self' https:\/\/vidsrc\.si/);
     assert.match(csp, /object-src 'none'/);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('referrer-policy'), 'same-origin');
@@ -2226,7 +2227,7 @@ describe('phisher and mega content API', () => {
     const yts = body.items.find((i) => i.id === 'phisher:yts:59301');
     assert.equal(yts.sourceLabel, 'YTS');
     const archive = body.items.find((i) => i.source === 'archive');
-    assert.equal(archive.sourceLabel, 'XStreamOne Archive');
+    assert.equal(archive.sourceLabel, 'Internet Archive');
     assert.ok(body.items.every((i) => !('_score' in i)));
   });
 
@@ -2431,6 +2432,38 @@ const YM_KING_HTML = `<!doctype html><html><head>
 
 const YM_YMDL_HTML = `<!doctype html><html><body><a href="https://ymdl.store/go/tok-king-0" class="btn">Download</a></body></html>`;
 
+const YM_KGF_SLUG = 'download-kgf-chapter-1-2018-hindi-dubbed-web-dl-480p-720p-1080p';
+const YM_KGF_HTML = `<!doctype html><html><head>
+<script type="application/ld+json">${JSON.stringify({
+  '@context': 'https://schema.org',
+  '@type': 'Movie',
+  name: 'KGF Chapter 1',
+  image: 'https://image.tmdb.org/t/p/w500/kgfhash.jpg',
+  description: 'Download KGF Chapter 1 (2018) Hindi Dubbed full movie on YoMovies.',
+  dateCreated: '2018-12-21',
+  genre: ['Action', 'Crime', 'Drama'],
+  duration: 'PT2H36M',
+  director: { '@type': 'Person', name: 'Prashanth Neel' },
+  actor: [{ '@type': 'Person', name: 'Yash' }],
+  inLanguage: 'Hindi',
+})}</script></head><body>
+<h1>Download KGF Chapter 1 (2018) Hindi Dubbed 480P | 720P | 1080P</h1>
+<ul class="y-info">
+<li><b>Release Year:</b> <span>2018</span></li>
+<li><b>Language:</b> <span>Hindi</span></li>
+<li><b>Quality:</b> <span>480P, 720P, 1080P</span></li>
+</ul>
+<p class="y-empty">No download links available yet. Request this movie.</p>
+</body></html>`;
+
+const YM_IMDB_KGF_URL = 'https://v2.sg.media-imdb.com/suggestion/k/kgf%20chapter%201.json';
+const YM_IMDB_KGF_JSON = JSON.stringify({
+  d: [
+    { id: 'tt7838252', l: 'K.G.F: Chapter 1', y: 2018, qid: 'movie' },
+    { id: 'tt10698680', l: 'K.G.F: Chapter 2', y: 2022, qid: 'movie' },
+  ],
+});
+
 const YM_SIGNED_URL = 'https://dl1.moviesdl.site/dl/king-2026/king-2026-720p.mp4?md5=mockmd5&expires=1893456000';
 
 function yomoviesMockFetch(input, init = {}) {
@@ -2450,6 +2483,12 @@ function yomoviesMockFetch(input, init = {}) {
   }
   if (url === 'https://yomovies2.lat/movie/download-king-2026-hindi-hd-480p-720p-1080p') {
     return Promise.resolve(new Response(YM_KING_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } }));
+  }
+  if (url === `https://yomovies2.lat/movie/${YM_KGF_SLUG}`) {
+    return Promise.resolve(new Response(YM_KGF_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } }));
+  }
+  if (url === YM_IMDB_KGF_URL) {
+    return Promise.resolve(new Response(YM_IMDB_KGF_JSON, { status: 200, headers: { 'Content-Type': 'application/json' } }));
   }
   if (url.startsWith('https://ymdl.store/download/')) {
     return Promise.resolve(new Response(YM_YMDL_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } }));
@@ -2560,7 +2599,7 @@ describe('yomovies content API', () => {
     const body = await res.json();
     assert.equal(body.title, 'King');
     assert.equal(body.year, 2026);
-    assert.equal(body.runtime, 375);
+    assert.equal(body.runtime, 22500); // PT6H15M = 375 min = 22500 s
     assert.deepEqual(body.genres, ['Action', 'Thriller']);
     assert.equal(body.director, 'Siddharth Anand');
     assert.equal(body.language, 'Hindi');
@@ -2594,6 +2633,31 @@ describe('yomovies content API', () => {
     const missing = await ymGet('/api/v1/movies/yomovies%3Aunknown-slug');
     assert.equal(missing.status, 502);
     assert.equal((await missing.json()).code, 'SOURCE_UNAVAILABLE');
+  });
+
+  test('Linkless YoMovies title gets a playable iframe fallback from IMDb matching', async () => {
+    const res = await ymGet(`/api/v1/sources/yomovies/movie/${YM_KGF_SLUG}`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.title, 'KGF Chapter 1');
+    assert.equal(body.year, 2018);
+    assert.equal(body.runtime, 9360); // PT2H36M = 156 min = 9360 s
+    assert.equal(body.variants.length, 0);
+    assert.equal(body.sources.length, 1);
+    const fallback = body.sources[0];
+    assert.equal(fallback.label, 'Backup player');
+    assert.equal(fallback.playMode, 'iframe');
+    assert.equal(fallback.provider, 'vidsrc');
+    assert.equal(fallback.height, 0);
+    assert.equal(fallback.streamUrl, 'https://vidsrc.si/embed/movie/tt7838252');
+
+    const shaped = await ymGet(`/api/v1/movies/yomovies%3A${YM_KGF_SLUG}`);
+    assert.equal(shaped.status, 200);
+    const movie = await shaped.json();
+    assert.equal(movie.runtime, 9360);
+    assert.equal(movie.sourceCount, 1);
+    assert.equal(movie.sources[0].playMode, 'iframe');
+    assert.equal(movie.sources[0].streamUrl, 'https://vidsrc.si/embed/movie/tt7838252');
   });
 
   test('GET /api/v1/sources/yomovies/stream/:slug proxies Range bytes from the signed CDN URL', async () => {

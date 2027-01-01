@@ -35,7 +35,7 @@ function archiveSummary(catalog, movie, score) {
     synopsis: movie.synopsis || '',
     kind: 'movie',
     source: 'archive',
-    sourceLabel: 'XStreamOne Archive',
+    sourceLabel: 'Internet Archive',
     _score: score,
   };
 }
@@ -179,7 +179,7 @@ export function createUnifiedCatalog({ catalog, sources, phisher, yomovies, now 
     const items = catalog.movies
       .map((m) => archiveSummary(catalog, m, 1))
       .sort((a, b) => (b.downloads || 0) - (a.downloads || 0) || a.title.localeCompare(b.title));
-    return { key: 'archive', label: 'XStreamOne Archive', source: 'archive', items };
+    return { key: 'archive', label: 'Internet Archive', source: 'archive', items };
   }
 
   async function buildHomeSections() {
@@ -275,7 +275,7 @@ export function createUnifiedCatalog({ catalog, sources, phisher, yomovies, now 
 
     const sections = [];
     if (archiveItems.length) {
-      sections.push({ key: 'archive', label: 'XStreamOne Archive', source: 'archive', items: archiveItems });
+      sections.push({ key: 'archive', label: 'Internet Archive', source: 'archive', items: archiveItems });
     }
 
     nmSettled.forEach((res, i) => {

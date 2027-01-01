@@ -248,7 +248,7 @@ function renderNotFound(seq) {
   app.innerHTML = `<div class="container notfound">
     <div class="notfound-code">404</div>
     <h1>This scene is missing</h1>
-    <p>The page or film you were looking for isn’t in our archive. Try a search, or head back to the catalogue.</p>
+    <p>The page or film you were looking for isn’t in the catalogue. Try a search, or head back to the home page.</p>
     <div class="notfound-actions">
       <a class="btn btn-play" href="/" data-link>${icon('home')} Back home</a>
       <a class="btn btn-ghost" href="/movies" data-link>${icon('grid')} Browse films</a>
@@ -390,7 +390,7 @@ async function renderHome(seq) {
         id: 'rail-all',
         kicker: 'Every source, one feed',
         title: 'All Titles',
-        subtitle: `Films, series and anime mixed from ${sourceCount || 'every'} source${sourceCount === 1 ? '' : 's'} — archive, NetMirror, AniPm and YTS`,
+        subtitle: `Films, series and anime mixed from ${sourceCount || 'every'} source${sourceCount === 1 ? '' : 's'} — Internet Archive, NetMirror, YoMovies, AniPm and YTS`,
         href: '/movies',
         linkLabel: 'Browse all',
         items: popularItems,
@@ -700,10 +700,10 @@ async function renderBrowse(seq) {
     const d = (cur.get('decade') || '').replace(/s$/i, '');
     const y = cur.get('year') || '';
     let title = 'Browse everything';
-    let sub = 'Films, series and anime from the archive, NetMirror, AniPm and YTS — one catalogue, one search.';
+    let sub = 'Films, series and anime from the Internet Archive, NetMirror, YoMovies, AniPm and YTS — one catalogue, one search.';
     if (q) {
       title = `Results for “${q}”`;
-      sub = 'Searching the archive, NetMirror, AniPm and YTS together.';
+      sub = 'Searching the Internet Archive, NetMirror, YoMovies, AniPm and YTS together.';
     } else if (g) {
       title = `${g} titles`;
       sub = `Every ${g} title across every connected source, ready to stream.`;
@@ -924,6 +924,57 @@ function factsHtml(movie) {
   return rows.map(([label, value]) => `<div class="fact"><span class="fact-label">${label}</span><span class="fact-value">${value}</span></div>`).join('');
 }
 
+function upnextItemHtml(r) {
+  const meta = [r.year, (r.genres || [])[0], r.runtime ? fmtRuntime(r.runtime) : '']
+    .filter(Boolean)
+    .map((x) => esc(String(x)))
+    .join(' · ');
+  return `<a class="upnext-item" href="/watch/${encodeURIComponent(r.id)}" data-link>
+    <span class="upnext-thumb"><img src="${esc(posterUrl(r.id))}" alt="" loading="lazy" width="600" height="338"><span class="play-dot">${icon('play')}</span></span>
+    <span class="upnext-text"><span class="upnext-name">${esc(r.title)}</span><span class="upnext-meta">${meta}</span></span>
+  </a>`;
+}
+
+// Live titles arrive from their source without a related list. Pull a genre
+// slice from the unified catalogue (falling back to popular titles) and paint
+// it into whichever rails the current page owns, without delaying playback.
+async function hydrateRelated(seq, movie) {
+  if (!seq || (movie.related && movie.related.length)) return;
+  const genre = (movie.genres || []).find(Boolean) || '';
+  const load = async (params) => {
+    const data = await apiGet(`/catalog?${params.toString()}`);
+    return (data.items || []).filter((i) => i && i.id && i.id !== movie.id).slice(0, 10);
+  };
+  let items = [];
+  try {
+    if (genre) items = await load(new URLSearchParams({ genre, sort: 'popular', limit: '13' }));
+    if (!items.length) items = await load(new URLSearchParams({ sort: 'popular', limit: '15' }));
+  } catch {
+    items = [];
+  }
+  if (seq !== routeSeq) return;
+  const more = app.querySelector('.detail-more');
+  const upnext = app.querySelector('.upnext-list');
+  if (!items.length) {
+    if (upnext) upnext.innerHTML = `<p class="upnext-sub">No recommendations for this film yet — <a href="/movies" data-link>explore the full catalogue</a>.</p>`;
+    return;
+  }
+  cacheMovies(items);
+  movie.related = items;
+  if (more) {
+    more.innerHTML = railSectionHtml({
+      id: 'rail-related',
+      kicker: 'Keep watching',
+      title: 'More Like This',
+      subtitle: `Because you looked at ${movie.title}`,
+      href: genre ? `/movies?genre=${encodeURIComponent(genre)}` : '/movies',
+      linkLabel: 'Explore All',
+      items,
+    });
+  }
+  if (upnext) upnext.innerHTML = items.map(upnextItemHtml).join('');
+}
+
 async function renderDetail(seq, id) {
   setTitle('Film details — XstreamOne');
   app.innerHTML = detailSkeleton();
@@ -942,7 +993,9 @@ async function renderDetail(seq, id) {
   }
   if (seq !== routeSeq) return;
 
-  cacheMovies([movie, ...(movie.related || [])]);
+  const related = (movie.related || []).slice(0, 10);
+  movie.related = related;
+  cacheMovies([movie, ...related]);
   setTitle(`${movie.title}${movie.year ? ` (${movie.year})` : ''} — XstreamOne`);
 
   const eid = encodeURIComponent(movie.id);
@@ -976,7 +1029,7 @@ async function renderDetail(seq, id) {
               <a class="btn btn-play btn-lg" href="/watch/${eid}" data-link>${icon('play')} ${resumeAt ? `Resume · ${fmtClock(resumeAt)}` : 'Play'}</a>
               <button type="button" class="btn btn-ghost btn-lg${saved ? ' active' : ''}" data-save="${esc(movie.id)}" aria-pressed="${saved}">${icon(saved ? 'bookmark-fill' : 'bookmark')}<span data-save-label>${saved ? 'In My List' : 'My List'}</span></button>
               <button type="button" class="btn btn-ghost btn-lg" data-share>${icon('share')}<span>Share</span></button>
-              ${movie.sourceUrl ? `<a class="btn btn-ghost btn-lg" href="${esc(movie.sourceUrl)}" target="_blank" rel="noopener">${icon('external')}<span>Archive source</span></a>` : ''}
+              ${movie.sourceUrl ? `<a class="btn btn-ghost btn-lg" href="${esc(movie.sourceUrl)}" target="_blank" rel="noopener">${icon('external')}<span>Source page</span></a>` : ''}
             </div>
             <p class="detail-synopsis">${esc(movie.synopsis || 'No synopsis is available for this film yet.')}</p>
             <div class="detail-chips">
@@ -1019,6 +1072,7 @@ async function renderDetail(seq, id) {
   </div>`;
 
   updateWatchlistBadge();
+  if (!related.length) hydrateRelated(seq, movie);
 }
 
 /* ==========================================================================
@@ -1114,7 +1168,7 @@ async function renderWatch(seq, id) {
       <div class="p-endscreen" id="p-endscreen"></div>
       <div class="p-error" id="p-error" role="alert">
         <h3>Playback interrupted</h3>
-        <p id="p-error-msg">The stream didn’t load. This is usually a brief network hiccup with the archive.</p>
+        <p id="p-error-msg">The stream didn’t load. This is usually a brief network hiccup with the source — retry or pick another one.</p>
         <div class="p-error-actions">
           <button type="button" class="btn btn-play btn-sm" id="p-retry">${icon('replay')} Retry</button>
           <button type="button" class="btn btn-ghost btn-sm" id="p-next-source" hidden>Try another source</button>
@@ -1129,7 +1183,7 @@ async function renderWatch(seq, id) {
           <button type="button" class="btn btn-ghost${saved ? ' active' : ''}" data-save="${esc(movie.id)}" aria-pressed="${saved}">${icon(saved ? 'bookmark-fill' : 'bookmark')}<span data-save-label>${saved ? 'In My List' : 'My List'}</span></button>
           <button type="button" class="btn btn-ghost" data-share>${icon('share')}<span>Share</span></button>
           <a class="btn btn-ghost" href="/movie/${eid}" data-link>${icon('info')}<span>Full details</span></a>
-          ${movie.sourceUrl ? `<a class="btn btn-ghost" href="${esc(movie.sourceUrl)}" target="_blank" rel="noopener">${icon('external')}<span>Archive source</span></a>` : ''}
+          ${movie.sourceUrl ? `<a class="btn btn-ghost" href="${esc(movie.sourceUrl)}" target="_blank" rel="noopener">${icon('external')}<span>Source page</span></a>` : ''}
         </div>
         <p class="watch-synopsis">${esc(movie.synopsis || '')}</p>
         <div class="facts">
@@ -1154,13 +1208,8 @@ async function renderWatch(seq, id) {
         <div class="upnext-sub">More films like ${esc(movie.title)}</div>
         <div class="upnext-list">
           ${related.length
-            ? related
-                .map((r) => `<a class="upnext-item" href="/watch/${encodeURIComponent(r.id)}" data-link>
-                  <span class="upnext-thumb"><img src="${esc(posterUrl(r.id))}" alt="" loading="lazy" width="600" height="338"><span class="play-dot">${icon('play')}</span></span>
-                  <span class="upnext-text"><span class="upnext-name">${esc(r.title)}</span><span class="upnext-meta">${[r.year, (r.genres || [])[0], fmtRuntime(r.runtime)].filter(Boolean).map((x) => esc(x)).join(' · ')}</span></span>
-                </a>`)
-                .join('')
-            : '<p class="upnext-sub">No recommendations for this film yet — try the full catalogue.</p>'}
+            ? related.map(upnextItemHtml).join('')
+            : '<p class="upnext-sub">Finding more films like this…</p>'}
         </div>
       </aside>
     </div>
@@ -1169,6 +1218,7 @@ async function renderWatch(seq, id) {
   updateWatchlistBadge();
   const root = app.querySelector('.watch-page');
   if (root) initPlayer({ movie, root, addCleanup });
+  if (!related.length) hydrateRelated(seq, movie);
 }
 
 /* ==========================================================================
