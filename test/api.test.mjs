@@ -970,6 +970,7 @@ const YM_KING_HTML = `<!doctype html><html><head>
 
 const YM_YMDL_HTML = `<!doctype html><html><body><a href="https://ymdl.store/go/tok-king-0" class="btn">Download</a></body></html>`;
 const YM_INTERSTITIAL_HTML = `<!doctype html><html><body><script>fetch('/dl/generate_link.php?token=gen-tok-1', {method: 'POST'});</script></body></html>`;
+const YM_PROVIDER_HTML = `<!doctype html><html><body><a class="dl-provider-btn" href="/link/prov-1" data-provider="INSTANTDL">DL INSTANT DL Server</a><a class="dl-provider-btn" href="https://pixeldrain.dev/u/abc" data-provider="PIXELDRAIN">PixelDrain</a></body></html>`;
 
 const YM_KGF_SLUG = 'download-kgf-chapter-1-2018-hindi-dubbed-web-dl-480p-720p-1080p';
 const YM_KGF_HTML = `<!doctype html><html><head>
@@ -1025,7 +1026,13 @@ function yomoviesMockFetch(input, init = {}) {
     return Promise.resolve(new Response(YM_INTERSTITIAL_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } }));
   }
   if (url === 'https://dl1.drivenext.cfd/dl/generate_link.php?token=gen-tok-1' && method === 'POST') {
-    return Promise.resolve(new Response(JSON.stringify({ url: YM_SIGNED_URL }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    return Promise.resolve(new Response(JSON.stringify({ success: true, url: 'https://dl1.drivenext.cfd/dl/full-token-1' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  }
+  if (url === 'https://dl1.drivenext.cfd/dl/full-token-1' && method === 'GET') {
+    return Promise.resolve(new Response(YM_PROVIDER_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } }));
+  }
+  if (url === 'https://dl1.drivenext.cfd/link/prov-1' && method === 'GET') {
+    return Promise.resolve(new Response('', { status: 302, headers: { Location: YM_SIGNED_URL } }));
   }
   if (url === YM_SIGNED_URL) {
     const range = (init && init.headers && (init.headers.Range || init.headers.range)) || '';
@@ -1275,7 +1282,7 @@ describe('phisher and mega content API', () => {
     assert.equal('_score' in random, false);
   });
 
-  test('YoMovies resolves the drivenext generate_link POST handshake and plays direct', async () => {
+  test('YoMovies resolves the generate_link and provider /link handshakes and plays direct', async () => {
     const detail = await (await phGet('/api/v1/sources/yomovies/movie/download-king-2026-hindi-hd-480p-720p-1080p')).json();
     assert.equal(detail.title, 'King');
     assert.equal(detail.runtime, 22500);

@@ -54,7 +54,7 @@ const YOMOVIES_UA =
 
 const CSP =
   "default-src 'self'; img-src 'self' data: blob:; " +
-  "media-src 'self' blob: https://*.moviesdl.site; " +
+  "media-src 'self' blob: https://*.moviesdl.site https://*.googleusercontent.com; " +
   "style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; " +
   "font-src 'self'; connect-src 'self' blob: https://tv.imgcdn.kim; frame-src 'self' https://vidsrc.si; frame-ancestors 'none'; base-uri 'self'; " +
   "form-action 'self'; object-src 'none'";
@@ -659,7 +659,8 @@ export function createApp(options = {}) {
     };
   }
 
-  // YoMovies rows resolve to direct MP4 files through ymdl.store/moviesdl.site,
+  // YoMovies rows resolve to direct MP4 files through the ymdl.store/drivenext
+  // download handshake (provider /link redirect to Google Drive or moviesdl.site),
   // so the sources have no playMode and the in-app <video> element plays them.
   async function shapeYomoviesMovie(id) {
     const item = await yomovies.movieById(id);
@@ -696,7 +697,7 @@ export function createApp(options = {}) {
   }
 
   // Proxies (local/long-running hosts) forward Range headers so seeking works;
-  // on Vercel the function answers 302 to the freshly signed moviesdl CDN URL.
+  // on Vercel the function answers 302 to the freshly resolved media URL.
   async function handleYomoviesStream(req, res, slug, vRaw) {
     const variant = clampInt(vRaw, 0, 50, 0);
     let resolved;

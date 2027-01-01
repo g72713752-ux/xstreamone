@@ -491,10 +491,12 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
     let current = goUrl;
     let referer = `${YMDL_BASE}/`;
     // ymdl.store -> drivenext.store -> dl1.drivenext.cfd HTML page with an
-    // inline fetch('/dl/generate_link.php?token=...') POST that returns signed
-    // JSON. Follow redirects, answer the generate_link handshake, and stop as
-    // soon as the target is a media file without downloading its body.
-    for (let hop = 0; hop < 10; hop++) {
+    // inline fetch('/dl/generate_link.php?token=...') POST that returns JSON
+    // pointing at a second provider page. That page carries an in-site
+    // /link/<hash> redirect (INSTANTDL) which 302s to the media copy. Follow
+    // redirects, answer both handshakes, and stop as soon as the target is a
+    // media file without downloading its body.
+    for (let hop = 0; hop < 12; hop++) {
       // A media URL is the answer itself — never pull the file body while
       // resolving, only inspect redirects and HTML interstitials.
       if (/\.(?:mp4|mkv|m3u8)(?:\?|$)/i.test(current)) break;
@@ -507,7 +509,8 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
       if (!res) throw new Error('No response from download host');
       const location = res.headers.get('location');
       if (res.status >= 300 && res.status < 400 && location) {
-        try { await res.arrayBuffer(); } catch { /* ignore */ }
+        // Redirect bodies are irrelevant; cancel instead of buffering them.
+        try { await res.body?.cancel(); } catch { /* ignore */ }
         const next = new URL(location, current).toString();
         if (!/^https?:\/\//i.test(next)) throw new Error('Invalid redirect target');
         referer = current;
@@ -516,7 +519,7 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
       }
       const type = String(res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && (/video\/|octet-stream|mpegurl/i.test(type) || /\.(?:mp4|mkv|m3u8)(?:\?|$)/i.test(current))) {
-        try { await res.arrayBuffer(); } catch { /* ignore */ }
+        try { await res.body?.cancel(); } catch { /* ignore */ }
         break;
       }
       // HTML interstitial: look for the generate_link POST endpoint.
@@ -544,6 +547,17 @@ export function createYoMoviesSources({ fetchImpl = fetch, now = () => Date.now(
         if (!/^https?:\/\//i.test(url)) throw new Error('generate_link returned no URL');
         referer = current;
         current = url;
+        continue;
+      }
+      // Provider page: pick the in-site redirect that resolves to the media
+      // copy. External file hosts (pixeldrain, transfer.it) cannot be played
+      // inline, so only same-origin /link/ anchors are followed.
+      const linkMatch = /href="(\/link\/[A-Za-z0-9._~-]+)"/.exec(html);
+      if (linkMatch) {
+        const next = new URL(decodeEntities(linkMatch[1]), current).toString();
+        if (new URL(next).origin !== new URL(current).origin) throw new Error('Unexpected provider host');
+        referer = current;
+        current = next;
         continue;
       }
       throw new Error(`Download host returned HTTP ${res.status}`);
